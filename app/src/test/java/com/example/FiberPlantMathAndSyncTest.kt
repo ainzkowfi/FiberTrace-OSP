@@ -1,0 +1,146 @@
+package com.example
+
+import com.example.data.db.AssetPinEntity
+import com.example.data.db.FiberRouteEntity
+import com.example.data.db.FiberRouteWithDetails
+import com.example.data.db.FiberVertexEntity
+import com.example.data.db.RepairLogEntity
+import com.example.data.db.RepairType
+import com.example.geo.CorridorEngine
+import com.example.geo.GeoMath
+import com.example.geo.LatLngPoint
+import com.example.sync.MultiFrameQrAssembler
+import com.example.sync.QrSyncEngine
+import com.example.sync.SyncBundle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FiberPlantMathAndSyncTest {
+
+    @Test
+    fun haversineAndMagneticSnapCalculateExactChainage() {
+        val polyline = listOf(
+            LatLngPoint(14.6000, 120.9800),
+            LatLngPoint(14.6000, 120.9850),
+            LatLngPoint(14.6050, 120.9850)
+        )
+        val total = GeoMath.polylineLengthMeters(polyline)
+        assertTrue("Expected total length > 1000m, got $total", total > 1000.0)
+
+        // Point slightly north of midpoint of first horizontal segment
+        val probe = LatLngPoint(14.60015, 120.9825)
+        val snap = GeoMath.projectPointOntoPolyline(probe, polyline)
+        assertNotNull(snap)
+        assertEquals(0, snap!!.segmentIndex)
+        assertTrue("Expected distance < 25m, got ${snap.distanceMeters}", snap.distanceMeters < 25.0)
+        val halfSeg = GeoMath.haversineMeters(polyline[0], polyline[1]) / 2.0
+        assertEquals(halfSeg, snap.chainageMeters, 2.0)
+    }
+
+    @Test
+    fun otdrFaultInterpolationAccountsForSlack() {
+        val polyline = listOf(
+            LatLngPoint(14.6000, 120.9800),
+            LatLngPoint(14.6100, 120.9800) // ~1,112 m north
+        )
+        val physicalTotal = GeoMath.polylineLengthMeters(polyline)
+        val opticalTotal = GeoMath.physicalToOpticalMeters(physicalTotal, slackPercent = 3.0)
+        val halfOptical = opticalTotal / 2.0
+
+        val physicalTarget = GeoMath.opticalToPhysicalMeters(halfOptical, slackPercent = 3.0)
+        val interpolated = GeoMath.interpolateAtDistance(polyline, physicalTarget)
+        assertNotNull(interpolated)
+        assertEquals(14.6050, interpolated!!.point.latitude, 0.0002)
+        assertEquals(120.9800, interpolated.point.longitude, 0.0001)
+    }
+
+    @Test
+    fun corridorEngineDetectsSharedAndSoloSegmentsWithJunctionDot() {
+        val sharedStart = LatLngPoint(14.6000, 120.9800)
+        val sharedMid = LatLngPoint(14.6020, 120.9800)
+        val branchA = LatLngPoint(14.6040, 120.9820)
+        val branchB = LatLngPoint(14.6040, 120.9780)
+
+        val r1 = FiberRouteEntity("r1", "Trunk A", "24C", "#00E5FF", 3.0, 500.0, true, 1L, "T1")
+        val r2 = FiberRouteEntity("r2", "Trunk B", "12C", "#FF6D00", 3.0, 500.0, true, 1L, "T1")
+
+        val details = listOf(
+            FiberRouteWithDetails(
+                r1,
+                listOf(
+                    FiberVertexEntity("v1", "r1", 0, sharedStart.latitude, sharedStart.longitude),
+                    FiberVertexEntity("v2", "r1", 1, sharedMid.latitude, sharedMid.longitude),
+                    FiberVertexEntity("v3", "r1", 2, branchA.latitude, branchA.longitude)
+                ),
+                0
+            ),
+            FiberRouteWithDetails(
+                r2,
+                listOf(
+                    FiberVertexEntity("v4", "r2", 0, sharedStart.latitude, sharedStart.longitude),
+                    FiberVertexEntity("v5", "r2", 1, sharedMid.latitude, sharedMid.longitude),
+                    FiberVertexEntity("v6", "r2", 2, branchB.latitude, branchB.longitude)
+                ),
+                0
+            )
+        )
+
+        val result = CorridorEngine.analyzeCorridors(details)
+        assertEquals(1, result.sharedCorridors.size)
+        assertEquals(2, result.sharedCorridors.first().routes.size)
+        assertEquals(2, result.soloSegments.size)
+        assertEquals(1, result.junctionSplitDots.size)
+    }
+
+    @Test
+    fun multiFrameQrReassemblyWorksOutOfOrder() {
+        val routes = (1..10).map { i ->
+            FiberRouteEntity("route-$i", "North Trunk Sector $i", "48C", "#00E5FF", 3.0, 1250.0 + i, true, 1000L + i, "TechA")
+        }
+        val vertices = routes.flatMap { r ->
+            (0..6).map { idx ->
+                FiberVertexEntity("${r.uuid}-v$idx", r.uuid, idx, 14.6 + idx * 0.001, 120.98 + idx * 0.001)
+            }
+        }
+        val pins = listOf(
+            AssetPinEntity("pin-1", "route-1", "NAP", "NAP-01", 320.0, 14.601, 120.981, "1:8 Splitter", true, 1000L, "TechA")
+        )
+        val repairs = listOf(
+            RepairLogEntity(
+                "rep-1", "route-1", RepairType.POINT_SPLICE.name, 450.0, null,
+                14.602, 120.982, null, null, "Tree/Branch", "Dome Closure", 0.14, "Clean splice",
+                1000L, "TechA", true, 1000L, false
+            )
+        )
+
+        val bundle = SyncBundle(
+            exportedAt = 2000L,
+            exportedBy = "TechA",
+            scopeLabel = "Full Fiber Plant",
+            routes = routes,
+            vertices = vertices,
+            pins = pins,
+            repairs = repairs
+        )
+
+        val packets = QrSyncEngine.encodeToQrPackets(bundle)
+        assertTrue(packets.frames.isNotEmpty())
+
+        val assembler = MultiFrameQrAssembler()
+        val shuffled = packets.frames.reversed()
+        var finalBundle: SyncBundle? = null
+        shuffled.forEach { frame ->
+            val progress = assembler.ingestFrame(frame)
+            if (progress.completedBundle != null) {
+                finalBundle = progress.completedBundle
+            }
+        }
+        val decoded = finalBundle
+        assertNotNull(decoded)
+        assertEquals(10, decoded!!.routes.size)
+        assertEquals(1, decoded.pins.size)
+        assertEquals(1, decoded.repairs.size)
+    }
+}

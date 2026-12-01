@@ -1,0 +1,285 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import com.example.data.db.LabelDensity
+import com.example.data.db.MapStyleMode
+import com.example.data.db.OfflineMapEntry
+import com.example.data.db.UserSettings
+import com.example.ui.theme.FiberEmerald
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MapSettingsSheet(
+    settings: UserSettings,
+    onDismiss: () -> Unit,
+    onPickPmtilesClick: () -> Unit,
+    onSelectMap: (OfflineMapEntry) -> Unit,
+    onDeleteMap: (OfflineMapEntry) -> Unit,
+    onStyleModeChange: (MapStyleMode) -> Unit,
+    onLabelDensityChange: (LabelDensity) -> Unit,
+    onSaveTechnicianName: (String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var techName by remember(settings.technicianName) { mutableStateOf(settings.technicianName) }
+    val canDeleteMaps = settings.offlineMaps.size > 1
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        modifier = Modifier.testTag("map_settings_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp)
+                .padding(bottom = 24.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Offline Maps & Field Settings", style = MaterialTheme.typography.headlineSmall)
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Offline Vector Maps (.pmtiles)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                if (canDeleteMaps) {
+                                    "${settings.offlineMaps.size} maps installed • Tap to switch"
+                                } else {
+                                    "1 map installed (minimum 1 map required)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 76.dp, max = 220.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(settings.offlineMaps, key = { it.id }) { mapEntry ->
+                            val isActive = mapEntry.id == settings.activeMap.id
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isActive) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(
+                                        width = if (isActive) 1.5.dp else 1.dp,
+                                        color = if (isActive) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                                        },
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { onSelectMap(mapEntry) }
+                                    .testTag("offline_map_item_${mapEntry.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (isActive) Icons.Default.CheckCircle else Icons.Default.Map,
+                                        contentDescription = null,
+                                        tint = if (isActive) FiberEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = mapEntry.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1
+                                            )
+                                            if (mapEntry.isBuiltIn) {
+                                                Badge(containerColor = MaterialTheme.colorScheme.secondaryContainer) {
+                                                    Text("Built-in")
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = formatByteSize(mapEntry.fileSizeBytes) +
+                                                if (isActive) " • Active" else " • Tap to load",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (canDeleteMaps) {
+                                        IconButton(
+                                            onClick = { onDeleteMap(mapEntry) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("delete_map_${mapEntry.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "Delete ${mapEntry.name}",
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = onPickPmtilesClick,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("pick_pmtiles_button")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import Other .pmtiles Map")
+                    }
+                }
+            }
+
+            Text("Outdoor Visibility Theme", style = MaterialTheme.typography.titleSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilterChip(
+                    selected = settings.mapStyleMode == MapStyleMode.DAY_GLARE,
+                    onClick = { onStyleModeChange(MapStyleMode.DAY_GLARE) },
+                    leadingIcon = { Icon(Icons.Default.WbSunny, contentDescription = null) },
+                    label = { Text("Day-Glare") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("style_day_glare_chip")
+                )
+                FilterChip(
+                    selected = settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE,
+                    onClick = { onStyleModeChange(MapStyleMode.NIGHT_OUTAGE) },
+                    leadingIcon = { Icon(Icons.Default.DarkMode, contentDescription = null) },
+                    label = { Text("Night Outage") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("style_night_outage_chip")
+                )
+            }
+
+            Text("Area Label Density", style = MaterialTheme.typography.titleSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LabelDensity.entries.forEach { density ->
+                    FilterChip(
+                        selected = settings.labelDensity == density,
+                        onClick = { onLabelDensityChange(density) },
+                        label = { Text(density.label) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("label_density_${density.name}")
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = techName,
+                onValueChange = { techName = it },
+                label = { Text("Technician / Device Tag (for QR Sync)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("technician_name_input")
+            )
+
+            Button(
+                onClick = {
+                    onSaveTechnicianName(techName)
+                    onDismiss()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("save_settings_button")
+            ) {
+                Text("Apply & Close")
+            }
+        }
+    }
+}
+
+private fun formatByteSize(bytes: Long): String {
+    return when {
+        bytes >= 1_048_576L -> String.format(java.util.Locale.US, "%.1f MB", bytes / 1_048_576.0)
+        bytes >= 1_024L -> String.format(java.util.Locale.US, "%.0f KB", bytes / 1_024.0)
+        else -> "$bytes B"
+    }
+}

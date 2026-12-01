@@ -1,0 +1,914 @@
+package com.example.map
+
+import android.graphics.PointF
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.db.AssetPinEntity
+import com.example.data.db.FiberRouteWithDetails
+import com.example.data.db.LabelDensity
+import com.example.data.db.MapStyleMode
+import com.example.data.db.RepairLogEntity
+import com.example.data.db.RepairType
+import com.example.geo.CorridorAnalysisResult
+import com.example.geo.GeoMath
+import com.example.geo.LatLngPoint
+import com.example.location.GpsTelemetry
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapLibreMapOptions
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
+import org.maplibre.android.style.layers.PropertyFactory.circleRadius
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.lineCap
+import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
+import org.maplibre.android.style.layers.PropertyFactory.lineJoin
+import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
+import org.maplibre.android.style.layers.PropertyFactory.lineWidth
+import org.maplibre.android.style.layers.PropertyFactory.textAllowOverlap
+import org.maplibre.android.style.layers.PropertyFactory.textColor
+import org.maplibre.android.style.layers.PropertyFactory.textField
+import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
+import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
+import org.maplibre.android.style.layers.PropertyFactory.textIgnorePlacement
+import org.maplibre.android.style.layers.PropertyFactory.textOffset
+import org.maplibre.android.style.layers.PropertyFactory.textSize
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
+import kotlin.math.floor
+
+data class MapCameraCommand(
+    val id: Long,
+    val latitude: Double,
+    val longitude: Double,
+    val zoom: Double? = null
+)
+
+data class MapRenderData(
+    val routes: List<FiberRouteWithDetails>,
+    val corridorAnalysis: CorridorAnalysisResult,
+    val pins: List<AssetPinEntity>,
+    val repairs: List<RepairLogEntity>,
+    val selectedRouteUuid: String?,
+    val activeDraftVertices: List<LatLngPoint>,
+    val activeDraftColorHex: String?,
+    val isDrawingMode: Boolean,
+    val isEditRouteMode: Boolean,
+    val editSelectedVertexIndex: Int?,
+    val snapTetherStart: LatLngPoint?,
+    val snapTetherEnd: LatLngPoint?,
+    val otdrFaultPoint: LatLngPoint?,
+    val otdrSuspectRepairUuids: Set<String>,
+    val gpsTelemetry: GpsTelemetry,
+    val showOfflineGrid: Boolean
+)
+
+private object LayerIds {
+    const val SRC_GRID = "ft-src-grid"
+    const val LYR_GRID = "ft-lyr-grid"
+
+    const val SRC_SOLO_CASING = "ft-src-solo-casing"
+    const val LYR_SOLO_CASING = "ft-lyr-solo-casing"
+    const val SRC_SOLO_LINES = "ft-src-solo-lines"
+    const val LYR_SOLO_LINES = "ft-lyr-solo-lines"
+
+    const val SRC_CORRIDOR_CASING = "ft-src-corridor-casing"
+    const val LYR_CORRIDOR_CASING = "ft-lyr-corridor-casing"
+    const val SRC_CORRIDOR_SEGMENTS = "ft-src-corridor-segments"
+    const val LYR_CORRIDOR_SEGMENTS = "ft-lyr-corridor-segments"
+    const val SRC_CORRIDOR_JUNCTIONS = "ft-src-corridor-junctions"
+    const val LYR_CORRIDOR_JUNCTIONS = "ft-lyr-corridor-junctions"
+    const val SRC_CORRIDOR_BADGES = "ft-src-corridor-badges"
+    const val LYR_CORRIDOR_BADGE_BG = "ft-lyr-corridor-badge-bg"
+    const val LYR_CORRIDOR_BADGE_TXT = "ft-lyr-corridor-badge-txt"
+
+    const val SRC_REPAIR_SPANS = "ft-src-repair-spans"
+    const val LYR_REPAIR_SPANS_GLOW = "ft-lyr-repair-spans-glow"
+    const val LYR_REPAIR_SPANS_DASH = "ft-lyr-repair-spans-dash"
+
+    const val SRC_REPAIR_POINTS = "ft-src-repair-points"
+    const val LYR_REPAIR_POINTS = "ft-lyr-repair-points"
+    const val LYR_REPAIR_SUSPECT = "ft-lyr-repair-suspect"
+
+    const val SRC_PINS = "ft-src-pins"
+    const val LYR_PIN_CIRCLES = "ft-lyr-pin-circles"
+    const val LYR_PIN_LABELS = "ft-lyr-pin-labels"
+
+    const val SRC_DRAFT_LINE = "ft-src-draft-line"
+    const val LYR_DRAFT_LINE = "ft-lyr-draft-line"
+    const val SRC_DRAFT_MIDPOINTS = "ft-src-draft-midpoints"
+    const val LYR_DRAFT_MIDPOINTS = "ft-lyr-draft-midpoints"
+    const val SRC_DRAFT_DOTS = "ft-src-draft-dots"
+    const val LYR_DRAFT_DOTS = "ft-lyr-draft-dots"
+    const val SRC_TAIL_HALO = "ft-src-tail-halo"
+    const val LYR_TAIL_HALO = "ft-lyr-tail-halo"
+
+    const val SRC_SNAP_TETHER = "ft-src-snap-tether"
+    const val LYR_SNAP_TETHER = "ft-lyr-snap-tether"
+
+    const val SRC_OTDR_FAULT = "ft-src-otdr-fault"
+    const val LYR_OTDR_HALO = "ft-lyr-otdr-halo"
+    const val LYR_OTDR_CORE = "ft-lyr-otdr-core"
+    const val LYR_OTDR_LABEL = "ft-lyr-otdr-label"
+
+    const val SRC_GPS_PUCK = "ft-src-gps-puck"
+    const val LYR_GPS_HALO = "ft-lyr-gps-halo"
+    const val LYR_GPS_DOT = "ft-lyr-gps-dot"
+}
+
+@Composable
+fun MapLibreCanvas(
+    modifier: Modifier = Modifier,
+    pmtilesHttpUrl: String?,
+    styleMode: MapStyleMode,
+    labelDensity: LabelDensity,
+    initialLat: Double,
+    initialLng: Double,
+    initialZoom: Double,
+    renderData: MapRenderData,
+    pulseProgress: Float,
+    cameraCommand: MapCameraCommand?,
+    onMapTap: (LatLngPoint, PointF) -> Unit,
+    onCameraCenterChanged: (LatLngPoint, Double) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    remember(context) {
+        MapLibre.getInstance(context)
+    }
+
+    val latestOnMapTap by rememberUpdatedState(onMapTap)
+    val latestOnCameraChanged by rememberUpdatedState(onCameraCenterChanged)
+    val latestRenderData by rememberUpdatedState(renderData)
+    val latestStyleMode by rememberUpdatedState(styleMode)
+    val latestPmtilesHttpUrl by rememberUpdatedState(pmtilesHttpUrl)
+    val latestLabelDensity by rememberUpdatedState(labelDensity)
+
+    var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
+    var styleReady by remember { mutableStateOf(false) }
+
+    val mapView = remember {
+        val options = MapLibreMapOptions.createFromAttributes(context, null).apply {
+            textureMode(true)
+        }
+        MapView(context, options).apply {
+            onCreate(null)
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapView.onDestroy()
+        }
+    }
+
+    // Apply style when style mode, label density, or PMTiles source URL changes
+    LaunchedEffect(mapInstance, pmtilesHttpUrl, styleMode, labelDensity) {
+        val map = mapInstance ?: return@LaunchedEffect
+        styleReady = false
+        val styleJson = MapStyleBuilder.buildStyleJson(pmtilesHttpUrl, styleMode, labelDensity)
+        map.setStyle(Style.Builder().fromJson(styleJson)) { style ->
+            ensureOverlaySourcesAndLayers(style, styleMode)
+            pushRenderDataToStyle(style, latestRenderData, pulseProgress)
+            styleReady = true
+        }
+    }
+
+    // Push updated plant geometry & selection changes to MapLibre sources
+    LaunchedEffect(mapInstance, styleReady, renderData, pulseProgress) {
+        if (!styleReady) return@LaunchedEffect
+        val style = mapInstance?.style ?: return@LaunchedEffect
+        pushRenderDataToStyle(style, renderData, pulseProgress)
+    }
+
+    // Execute explicit camera move commands (center on GPS, PMTiles file bounds, OTDR fault)
+    LaunchedEffect(mapInstance, cameraCommand?.id) {
+        val cmd = cameraCommand ?: return@LaunchedEffect
+        val map = mapInstance ?: return@LaunchedEffect
+        val target = LatLng(cmd.latitude, cmd.longitude)
+        val update = if (cmd.zoom != null) {
+            CameraUpdateFactory.newLatLngZoom(target, cmd.zoom)
+        } else {
+            CameraUpdateFactory.newLatLng(target)
+        }
+        map.animateCamera(update, 450)
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = {
+            mapView.getMapAsync { map ->
+                mapInstance = map
+                map.uiSettings.isAttributionEnabled = false
+                map.uiSettings.isLogoEnabled = false
+                map.uiSettings.isCompassEnabled = false
+                map.cameraPosition = CameraPosition.Builder()
+                    .target(LatLng(initialLat, initialLng))
+                    .zoom(initialZoom)
+                    .build()
+
+                map.addOnMapClickListener { latLng ->
+                    val screenPt = map.projection.toScreenLocation(latLng)
+                    latestOnMapTap(LatLngPoint(latLng.latitude, latLng.longitude), screenPt)
+                    true
+                }
+
+                map.addOnCameraIdleListener {
+                    val pos = map.cameraPosition
+                    val target = pos.target ?: return@addOnCameraIdleListener
+                    latestOnCameraChanged(LatLngPoint(target.latitude, target.longitude), pos.zoom)
+                }
+
+                val initialJson = MapStyleBuilder.buildStyleJson(
+                    pmtilesHttpUrl = latestPmtilesHttpUrl,
+                    styleMode = latestStyleMode,
+                    labelDensity = latestLabelDensity
+                )
+                map.setStyle(Style.Builder().fromJson(initialJson)) { style ->
+                    ensureOverlaySourcesAndLayers(style, latestStyleMode)
+                    pushRenderDataToStyle(style, latestRenderData, pulseProgress)
+                    styleReady = true
+                }
+            }
+            mapView
+        }
+    )
+}
+
+private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode) {
+    val isNight = styleMode == MapStyleMode.NIGHT_OUTAGE
+    val casingColor = if (isNight) "#0B111E" else "#FFFFFF"
+    val gridColor = if (isNight) "#1E293B" else "#CBD5E1"
+    val labelColor = if (isNight) "#F8FAFC" else "#0F172A"
+    val haloColor = if (isNight) "#0B111E" else "#FFFFFF"
+
+    fun addEmptySource(id: String) {
+        if (style.getSource(id) == null) {
+            style.addSource(GeoJsonSource(id, FeatureCollection.fromFeatures(emptyArray())))
+        }
+    }
+
+    listOf(
+        LayerIds.SRC_GRID,
+        LayerIds.SRC_SOLO_CASING,
+        LayerIds.SRC_SOLO_LINES,
+        LayerIds.SRC_CORRIDOR_CASING,
+        LayerIds.SRC_CORRIDOR_SEGMENTS,
+        LayerIds.SRC_CORRIDOR_JUNCTIONS,
+        LayerIds.SRC_CORRIDOR_BADGES,
+        LayerIds.SRC_REPAIR_SPANS,
+        LayerIds.SRC_REPAIR_POINTS,
+        LayerIds.SRC_PINS,
+        LayerIds.SRC_DRAFT_LINE,
+        LayerIds.SRC_DRAFT_MIDPOINTS,
+        LayerIds.SRC_DRAFT_DOTS,
+        LayerIds.SRC_TAIL_HALO,
+        LayerIds.SRC_SNAP_TETHER,
+        LayerIds.SRC_OTDR_FAULT,
+        LayerIds.SRC_GPS_PUCK
+    ).forEach(::addEmptySource)
+
+    if (style.getLayer(LayerIds.LYR_GRID) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_GRID, LayerIds.SRC_GRID).withProperties(
+                lineColor(gridColor),
+                lineWidth(1f),
+                lineOpacity(0.55f)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_SOLO_CASING) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_SOLO_CASING, LayerIds.SRC_SOLO_CASING).withProperties(
+                lineColor(Expression.get("color")),
+                lineWidth(Expression.get("width")),
+                lineOpacity(Expression.get("opacity")),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_SOLO_LINES) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_SOLO_LINES, LayerIds.SRC_SOLO_LINES).withProperties(
+                lineColor(Expression.get("color")),
+                lineWidth(Expression.get("width")),
+                lineOpacity(Expression.get("opacity")),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_CORRIDOR_CASING) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_CORRIDOR_CASING, LayerIds.SRC_CORRIDOR_CASING).withProperties(
+                lineColor(casingColor),
+                lineWidth(9f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_CORRIDOR_SEGMENTS) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_CORRIDOR_SEGMENTS, LayerIds.SRC_CORRIDOR_SEGMENTS).withProperties(
+                lineColor(Expression.get("color")),
+                lineWidth(5.5f),
+                lineCap(Property.LINE_CAP_BUTT)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_CORRIDOR_JUNCTIONS) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_CORRIDOR_JUNCTIONS, LayerIds.SRC_CORRIDOR_JUNCTIONS).withProperties(
+                circleColor("#FFFFFF"),
+                circleRadius(5.5f),
+                circleStrokeColor("#0B111E"),
+                circleStrokeWidth(2.2f)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_CORRIDOR_BADGE_BG) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_CORRIDOR_BADGE_BG, LayerIds.SRC_CORRIDOR_BADGES).withProperties(
+                circleColor("#0B111E"),
+                circleRadius(10f),
+                circleStrokeColor("#00E5FF"),
+                circleStrokeWidth(2f)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT, LayerIds.SRC_CORRIDOR_BADGES).withProperties(
+                textField(Expression.get("count")),
+                textSize(11f),
+                textColor("#FFFFFF"),
+                textAllowOverlap(true),
+                textIgnorePlacement(true)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_GLOW) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_REPAIR_SPANS_GLOW, LayerIds.SRC_REPAIR_SPANS).withProperties(
+                lineColor("#FFB300"),
+                lineWidth(10f),
+                lineOpacity(0.38f),
+                lineCap(Property.LINE_CAP_ROUND)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_DASH) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_REPAIR_SPANS_DASH, LayerIds.SRC_REPAIR_SPANS).withProperties(
+                lineColor("#FF3D57"),
+                lineWidth(4.5f),
+                lineDasharray(arrayOf(2.0f, 1.5f)),
+                lineCap(Property.LINE_CAP_BUTT)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_REPAIR_SUSPECT) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_REPAIR_SUSPECT, LayerIds.SRC_REPAIR_POINTS).withProperties(
+                circleColor("#FFB300"),
+                circleRadius(Expression.get("suspectRadius")),
+                circleOpacity(Expression.get("suspectOpacity"))
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_REPAIR_POINTS) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_REPAIR_POINTS, LayerIds.SRC_REPAIR_POINTS).withProperties(
+                circleColor(Expression.get("color")),
+                circleRadius(6.5f),
+                circleStrokeColor("#FFFFFF"),
+                circleStrokeWidth(2f),
+                circleOpacity(Expression.get("opacity"))
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_PIN_CIRCLES) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_PIN_CIRCLES, LayerIds.SRC_PINS).withProperties(
+                circleColor(Expression.get("color")),
+                circleRadius(7.5f),
+                circleStrokeColor("#FFFFFF"),
+                circleStrokeWidth(2f),
+                circleOpacity(Expression.get("opacity"))
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_PIN_LABELS) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_PIN_LABELS, LayerIds.SRC_PINS).withProperties(
+                textField(Expression.get("label")),
+                textSize(11f),
+                textOffset(arrayOf(0f, 1.4f)),
+                textColor(labelColor),
+                textHaloColor(haloColor),
+                textHaloWidth(1.8f),
+                textAllowOverlap(false)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_DRAFT_LINE) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_DRAFT_LINE, LayerIds.SRC_DRAFT_LINE).withProperties(
+                lineColor(Expression.get("color")),
+                lineWidth(5f),
+                lineCap(Property.LINE_CAP_ROUND),
+                lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_DRAFT_MIDPOINTS) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_DRAFT_MIDPOINTS, LayerIds.SRC_DRAFT_MIDPOINTS).withProperties(
+                circleColor("#00E5FF"),
+                circleRadius(6f),
+                circleOpacity(0.85f),
+                circleStrokeColor("#FFFFFF"),
+                circleStrokeWidth(1.5f)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_TAIL_HALO) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_TAIL_HALO, LayerIds.SRC_TAIL_HALO).withProperties(
+                circleColor("#00E5FF"),
+                circleRadius(Expression.get("radius")),
+                circleOpacity(Expression.get("opacity"))
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_DRAFT_DOTS) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_DRAFT_DOTS, LayerIds.SRC_DRAFT_DOTS).withProperties(
+                circleColor(Expression.get("color")),
+                circleRadius(Expression.get("radius")),
+                circleStrokeColor("#FFFFFF"),
+                circleStrokeWidth(2f)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_SNAP_TETHER) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_SNAP_TETHER, LayerIds.SRC_SNAP_TETHER).withProperties(
+                lineColor("#00E5FF"),
+                lineWidth(3f),
+                lineDasharray(arrayOf(2.2f, 1.8f)),
+                lineCap(Property.LINE_CAP_ROUND)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_OTDR_HALO) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_OTDR_HALO, LayerIds.SRC_OTDR_FAULT).withProperties(
+                circleColor("#FF3D57"),
+                circleRadius(Expression.get("haloRadius")),
+                circleOpacity(Expression.get("haloOpacity"))
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_OTDR_CORE) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_OTDR_CORE, LayerIds.SRC_OTDR_FAULT).withProperties(
+                circleColor("#FF3D57"),
+                circleRadius(9f),
+                circleStrokeColor("#FFFFFF"),
+                circleStrokeWidth(2.5f)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_OTDR_LABEL) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_OTDR_LABEL, LayerIds.SRC_OTDR_FAULT).withProperties(
+                textField("OTDR FAULT"),
+                textSize(11f),
+                textOffset(arrayOf(0f, -1.8f)),
+                textColor("#FFFFFF"),
+                textHaloColor("#FF3D57"),
+                textHaloWidth(2.2f),
+                textAllowOverlap(true),
+                textIgnorePlacement(true)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_GPS_HALO) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_GPS_HALO, LayerIds.SRC_GPS_PUCK).withProperties(
+                circleColor("#2979FF"),
+                circleRadius(16f),
+                circleOpacity(0.25f)
+            )
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_GPS_DOT) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_GPS_DOT, LayerIds.SRC_GPS_PUCK).withProperties(
+                circleColor("#2979FF"),
+                circleRadius(7f),
+                circleStrokeColor("#FFFFFF"),
+                circleStrokeWidth(2.5f)
+            )
+        )
+    }
+}
+
+private fun pushRenderDataToStyle(
+    style: Style,
+    data: MapRenderData,
+    pulseProgress: Float
+) {
+    val selectedId = data.selectedRouteUuid
+    val mutedGray = "#9E9E9E"
+
+    // 1. Offline reference graticule when no PMTiles loaded
+    val gridFeatures = if (data.showOfflineGrid) buildLocalGridFeatures(data) else emptyList()
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_GRID)
+        ?.setGeoJson(FeatureCollection.fromFeatures(gridFeatures))
+
+    // 2. Solo fiber segments + highlight casing when selected
+    val soloFeatures = mutableListOf<Feature>()
+    val soloCasingFeatures = mutableListOf<Feature>()
+    val visibleRouteMap = data.routes.filter { it.route.isVisible }.associateBy { it.route.uuid }
+
+    // If a route is selected/isolated, render its full polyline prominently on top
+    // and gray out all other solo + corridor lines!
+    if (selectedId != null) {
+        data.routes.filter { it.route.isVisible && it.vertices.size >= 2 }.forEach { details ->
+            val pts = details.vertices.map { Point.fromLngLat(it.longitude, it.latitude) }
+            val line = LineString.fromLngLats(pts)
+            val isSelected = details.route.uuid == selectedId
+            if (isSelected) {
+                soloCasingFeatures.add(
+                    Feature.fromGeometry(line).apply {
+                        addStringProperty("color", "#FFFFFF")
+                        addNumberProperty("width", 10f)
+                        addNumberProperty("opacity", 0.9f)
+                    }
+                )
+            }
+            soloFeatures.add(
+                Feature.fromGeometry(line).apply {
+                    addStringProperty("color", if (isSelected) details.route.colorHex else mutedGray)
+                    addNumberProperty("width", if (isSelected) 6f else 3.2f)
+                    addNumberProperty("opacity", if (isSelected) 1.0f else 0.5f)
+                }
+            )
+        }
+        // Hide multi-color corridor overlays during solo gray-out isolation
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_CORRIDOR_CASING)
+            ?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_CORRIDOR_SEGMENTS)
+            ?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_CORRIDOR_JUNCTIONS)
+            ?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_CORRIDOR_BADGES)
+            ?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+    } else {
+        // Normal mode: Solo segments solid, Shared corridors multi-color segmented
+        data.corridorAnalysis.soloSegments.forEach { seg ->
+            val pts = seg.points.map { Point.fromLngLat(it.longitude, it.latitude) }
+            soloFeatures.add(
+                Feature.fromGeometry(LineString.fromLngLats(pts)).apply {
+                    addStringProperty("color", seg.route.colorHex)
+                    addNumberProperty("width", 4.5f)
+                    addNumberProperty("opacity", 1.0f)
+                }
+            )
+        }
+
+        val corridorCasings = mutableListOf<Feature>()
+        val corridorSubDashes = mutableListOf<Feature>()
+        val corridorBadges = mutableListOf<Feature>()
+
+        data.corridorAnalysis.sharedCorridors.forEach { shared ->
+            val line = LineString.fromLngLats(
+                listOf(
+                    Point.fromLngLat(shared.start.longitude, shared.start.latitude),
+                    Point.fromLngLat(shared.end.longitude, shared.end.latitude)
+                )
+            )
+            corridorCasings.add(Feature.fromGeometry(line))
+
+            val segMeters = GeoMath.haversineMeters(shared.start, shared.end).coerceAtLeast(1.0)
+            val routeCount = shared.routes.size.coerceAtLeast(2)
+            val subCount = ((segMeters / 18.0).toInt()).coerceIn(routeCount * 2, 24)
+            for (k in 0 until subCount) {
+                val t0 = k.toDouble() / subCount.toDouble()
+                val t1 = (k + 1).toDouble() / subCount.toDouble()
+                val p0 = Point.fromLngLat(
+                    shared.start.longitude + t0 * (shared.end.longitude - shared.start.longitude),
+                    shared.start.latitude + t0 * (shared.end.latitude - shared.start.latitude)
+                )
+                val p1 = Point.fromLngLat(
+                    shared.start.longitude + t1 * (shared.end.longitude - shared.start.longitude),
+                    shared.start.latitude + t1 * (shared.end.latitude - shared.start.latitude)
+                )
+                val routeColor = shared.routes[k % routeCount].colorHex
+                corridorSubDashes.add(
+                    Feature.fromGeometry(LineString.fromLngLats(listOf(p0, p1))).apply {
+                        addStringProperty("color", routeColor)
+                    }
+                )
+            }
+
+            corridorBadges.add(
+                Feature.fromGeometry(Point.fromLngLat(shared.midpoint.longitude, shared.midpoint.latitude)).apply {
+                    addStringProperty("count", shared.routes.size.toString())
+                }
+            )
+        }
+
+        val junctionDots = data.corridorAnalysis.junctionSplitDots.map { pt ->
+            Feature.fromGeometry(Point.fromLngLat(pt.longitude, pt.latitude))
+        }
+
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_CORRIDOR_CASING)
+            ?.setGeoJson(FeatureCollection.fromFeatures(corridorCasings))
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_CORRIDOR_SEGMENTS)
+            ?.setGeoJson(FeatureCollection.fromFeatures(corridorSubDashes))
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_CORRIDOR_JUNCTIONS)
+            ?.setGeoJson(FeatureCollection.fromFeatures(junctionDots))
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_CORRIDOR_BADGES)
+            ?.setGeoJson(FeatureCollection.fromFeatures(corridorBadges))
+    }
+
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SOLO_CASING)
+        ?.setGeoJson(FeatureCollection.fromFeatures(soloCasingFeatures))
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SOLO_LINES)
+        ?.setGeoJson(FeatureCollection.fromFeatures(soloFeatures))
+
+    // 3. Repair spans & repair point markers
+    val spanFeatures = mutableListOf<Feature>()
+    val pointRepairFeatures = mutableListOf<Feature>()
+    data.repairs.filter { it.isVisible }.forEach { repair ->
+        val routeDetails = visibleRouteMap[repair.routeUuid]
+        val isDimmed = selectedId != null && repair.routeUuid != selectedId
+        val isSuspect = data.otdrSuspectRepairUuids.contains(repair.uuid)
+        if (repair.repairType == RepairType.REPLACED_SPAN.name && repair.endChainageMeters != null && routeDetails != null) {
+            val pts = GeoMath.extractSubPolyline(
+                routeDetails.vertices.map { LatLngPoint(it.latitude, it.longitude) },
+                repair.startChainageMeters,
+                repair.endChainageMeters
+            )
+            if (pts.size >= 2) {
+                spanFeatures.add(
+                    Feature.fromGeometry(
+                        LineString.fromLngLats(pts.map { Point.fromLngLat(it.longitude, it.latitude) })
+                    )
+                )
+            }
+        }
+        pointRepairFeatures.add(
+            Feature.fromGeometry(Point.fromLngLat(repair.startLng, repair.startLat)).apply {
+                addStringProperty(
+                    "color",
+                    when {
+                        isDimmed -> mutedGray
+                        isSuspect -> "#FFB300"
+                        else -> "#FF3D57"
+                    }
+                )
+                addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
+                addNumberProperty("suspectRadius", if (isSuspect) 12f + 7f * pulseProgress else 0f)
+                addNumberProperty("suspectOpacity", if (isSuspect) (1f - pulseProgress) * 0.7f else 0f)
+            }
+        )
+    }
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_REPAIR_SPANS)
+        ?.setGeoJson(FeatureCollection.fromFeatures(spanFeatures))
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_REPAIR_POINTS)
+        ?.setGeoJson(FeatureCollection.fromFeatures(pointRepairFeatures))
+
+    // 4. Asset Pins
+    val pinFeatures = data.pins.filter { it.isVisible }.map { pin ->
+        val isDimmed = selectedId != null && pin.routeUuid != selectedId
+        val pinColor = when {
+            isDimmed -> mutedGray
+            pin.assetType == "OLT" -> "#00E5FF"
+            pin.assetType == "NAP" -> "#00E676"
+            pin.assetType == "SPLICE_CLOSURE" -> "#FFB300"
+            pin.assetType == "SLACK_COIL" -> "#9D4EDD"
+            else -> "#38BDF8"
+        }
+        Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude)).apply {
+            addStringProperty("color", pinColor)
+            addStringProperty("label", pin.label)
+            addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
+        }
+    }
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_PINS)
+        ?.setGeoJson(FeatureCollection.fromFeatures(pinFeatures))
+
+    // 5. Active Drawing / Isolated Edit Overlay
+    val draftVerts = data.activeDraftVertices
+    val draftLineFeatures = if (draftVerts.size >= 2) {
+        listOf(
+            Feature.fromGeometry(
+                LineString.fromLngLats(draftVerts.map { Point.fromLngLat(it.longitude, it.latitude) })
+            ).apply {
+                addStringProperty("color", data.activeDraftColorHex ?: "#00E5FF")
+            }
+        )
+    } else emptyList()
+
+    val draftDotFeatures = draftVerts.mapIndexed { idx, pt ->
+        val isTail = data.isDrawingMode && idx == draftVerts.lastIndex
+        val isEditSelected = data.isEditRouteMode && idx == data.editSelectedVertexIndex
+        val color = when {
+            isEditSelected -> "#FFB300"
+            isTail -> "#00E676"
+            else -> data.activeDraftColorHex ?: "#00E5FF"
+        }
+        val radius = when {
+            isEditSelected -> 9.5f
+            isTail -> 8.5f
+            else -> 6f
+        }
+        Feature.fromGeometry(Point.fromLngLat(pt.longitude, pt.latitude)).apply {
+            addStringProperty("color", color)
+            addNumberProperty("radius", radius)
+        }
+    }
+
+    val midpointFeatures = if (data.isEditRouteMode && draftVerts.size >= 2) {
+        (0 until draftVerts.lastIndex).map { i ->
+            val a = draftVerts[i]
+            val b = draftVerts[i + 1]
+            Feature.fromGeometry(
+                Point.fromLngLat(
+                    (a.longitude + b.longitude) / 2.0,
+                    (a.latitude + b.latitude) / 2.0
+                )
+            )
+        }
+    } else emptyList()
+
+    val tailHaloFeatures = if (data.isDrawingMode && draftVerts.isNotEmpty()) {
+        val tail = draftVerts.last()
+        listOf(
+            Feature.fromGeometry(Point.fromLngLat(tail.longitude, tail.latitude)).apply {
+                addNumberProperty("radius", 10f + 12f * pulseProgress)
+                addNumberProperty("opacity", (1f - pulseProgress) * 0.75f)
+            }
+        )
+    } else emptyList()
+
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_DRAFT_LINE)
+        ?.setGeoJson(FeatureCollection.fromFeatures(draftLineFeatures))
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_DRAFT_DOTS)
+        ?.setGeoJson(FeatureCollection.fromFeatures(draftDotFeatures))
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_DRAFT_MIDPOINTS)
+        ?.setGeoJson(FeatureCollection.fromFeatures(midpointFeatures))
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_TAIL_HALO)
+        ?.setGeoJson(FeatureCollection.fromFeatures(tailHaloFeatures))
+
+    // 6. Magnetic Snap Tether
+    val tetherFeatures = if (data.snapTetherStart != null && data.snapTetherEnd != null) {
+        listOf(
+            Feature.fromGeometry(
+                LineString.fromLngLats(
+                    listOf(
+                        Point.fromLngLat(data.snapTetherStart.longitude, data.snapTetherStart.latitude),
+                        Point.fromLngLat(data.snapTetherEnd.longitude, data.snapTetherEnd.latitude)
+                    )
+                )
+            )
+        )
+    } else emptyList()
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SNAP_TETHER)
+        ?.setGeoJson(FeatureCollection.fromFeatures(tetherFeatures))
+
+    // 7. OTDR Fault Target Pulsing Ring
+    val otdrFeatures = if (data.otdrFaultPoint != null) {
+        listOf(
+            Feature.fromGeometry(
+                Point.fromLngLat(data.otdrFaultPoint.longitude, data.otdrFaultPoint.latitude)
+            ).apply {
+                addNumberProperty("haloRadius", 12f + 18f * pulseProgress)
+                addNumberProperty("haloOpacity", (1f - pulseProgress) * 0.8f)
+            }
+        )
+    } else emptyList()
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_OTDR_FAULT)
+        ?.setGeoJson(FeatureCollection.fromFeatures(otdrFeatures))
+
+    // 8. Offline GPS Puck
+    val gpsFeatures = if (data.gpsTelemetry.latitude != null && data.gpsTelemetry.longitude != null) {
+        listOf(
+            Feature.fromGeometry(
+                Point.fromLngLat(data.gpsTelemetry.longitude, data.gpsTelemetry.latitude)
+            )
+        )
+    } else emptyList()
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_GPS_PUCK)
+        ?.setGeoJson(FeatureCollection.fromFeatures(gpsFeatures))
+}
+
+private fun buildLocalGridFeatures(data: MapRenderData): List<Feature> {
+    val anchorLat = data.gpsTelemetry.latitude
+        ?: data.routes.firstOrNull()?.vertices?.firstOrNull()?.latitude
+        ?: 14.5995
+    val anchorLng = data.gpsTelemetry.longitude
+        ?: data.routes.firstOrNull()?.vertices?.firstOrNull()?.longitude
+        ?: 120.9842
+
+    val step = 0.005 // ~550m grid cells
+    val baseLat = floor(anchorLat / step) * step
+    val baseLng = floor(anchorLng / step) * step
+    val features = mutableListOf<Feature>()
+    val span = 14
+
+    for (i in -span..span) {
+        val lat = baseLat + i * step
+        features.add(
+            Feature.fromGeometry(
+                LineString.fromLngLats(
+                    listOf(
+                        Point.fromLngLat(baseLng - span * step, lat),
+                        Point.fromLngLat(baseLng + span * step, lat)
+                    )
+                )
+            )
+        )
+        val lng = baseLng + i * step
+        features.add(
+            Feature.fromGeometry(
+                LineString.fromLngLats(
+                    listOf(
+                        Point.fromLngLat(lng, baseLat - span * step),
+                        Point.fromLngLat(lng, baseLat + span * step)
+                    )
+                )
+            )
+        )
+    }
+    return features
+}

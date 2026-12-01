@@ -1,0 +1,125 @@
+================================================================================
+MASTER SYSTEM SPECIFICATION & PROMPT FOR GOOGLE AI STUDIO
+Project: Offline WISP Fiber Plant Mapping, OTDR Fault Locator & QR Sync App
+Platform: Native Android (Kotlin, Jetpack Compose, MapLibre Native, Room SQLite)
+================================================================================
+
+1. ROLE & OBJECTIVE
+Act as a Senior Android Systems Architect and Geospatial Engineer. Build a 100% offline-first native Kotlin Android application designed for a Wireless Internet Service Provider (WISP) outside-plant (OSP) engineering crew.
+The app renders offline vector maps (.pmtiles), allows precision dot-by-dot and GPS-drive fiber route mapping, manages overlapping fiber corridors cleanly, tracks historical cable cuts/repairs with magnetic snapping, locates OTDR fault distances live while driving, and syncs fiber plant data peer-to-peer offline via compressed QR codes (with conflict detection).
+
+--------------------------------------------------------------------------------
+2. RECOMMENDED TECH STACK & ARCHITECTURE
+- Language: 100% Native Kotlin (Coroutines, StateFlow, MVVM + Clean Architecture).
+- UI Toolkit: Jetpack Compose (Material 3) with hardware-accelerated container morphing and shared-bounds animations.
+- Map Engine: MapLibre Native for Android (offline vector rendering, custom SymbolLayer, LineLayer, CircleLayer, GeoJsonSource).
+- Offline PMTiles Server: Native MapLibre `pmtiles://` protocol support OR embedded lightweight Ktor CIO localhost server handling HTTP Range byte requests from user-selected `.pmtiles` files via Android Storage Access Framework (SAF).
+- Offline Hardware GPS: Pure `android.location.LocationManager` using `LocationManager.GPS_PROVIDER` (zero Google Play Services or internet dependency) + device magnetometer/compass bearing.
+- Local Database: Room (SQLite) with UUID primary keys, UTC `updatedAt` timestamps, `updatedBy` device/technician tags, and `isDeleted` soft-delete flags for multi-user sync.
+- QR Sync Engine: ZXing (QR generation) + CameraX & Google ML Kit Barcode Scanning (offline bundled model) + GZIP/Base64 compression + multi-frame animated QR loop support.
+
+--------------------------------------------------------------------------------
+3. CORE FEATURE SPECIFICATIONS
+
+3.1 Offline PMTiles & Full Metadata Rendering
+- Allow users to pick any `.pmtiles` file from device storage or SD card and persist URI permissions.
+- Parse and bind all PMTiles vector source layers (`place`, `boundary`, `water`, `transportation_name`, `poi`) in the MapLibre `style.json` using `["coalesce", ["get", "name:en"], ["get", "name"]]` so all barangays, sitios, towns, rivers, roads, and landmarks render cleanly offline.
+- Provide a quick map-style toggle:
+  1) Day-Glare High-Contrast Mode (outdoor sunlight readability)
+  2) Night Outage Dark Mode (low-glare night driving)
+  3) Label Density filter (All Area Names vs. Minimal).
+
+3.2 Fiber Route Drawing (Manual Dot-by-Dot & GPS Drive Record)
+- Setup Modal before drawing: Route Name, Core Count (`6C`, `12C`, `24C`, `48C`, `96C`, `Custom`), High-Contrast Color, and Slack Factor % (default `3%` to account for pole sag and service loops).
+- Dual Drawing Modes (switchable mid-route):
+  1) Manual Dot Placement: Supports both direct map tap AND a precision center-screen crosshair with a large bottom "Drop Dot" button. Each tap drops a vertex dot and connects a line segment.
+  2) Auto-Record GPS Drive Mode: Automatically drops a vertex dot every 10 meters or when heading changes >15 degrees while driving, with Pause/Resume controls.
+- Strict "Last-Dot Only" Tap-Undo Rule:
+  - Only the most recently placed dot (`orderIndex == lastIndex`, highlighted with a pulsing halo) responds to a map tap as an Undo action.
+  - Tapping any earlier dot (`0` to `N-1`) is strictly ignored during drawing to prevent accidental deletion of earlier poles.
+  - Dedicated Undo and Redo buttons are also available on the Drawing HUD.
+- Live Drawing HUD: Displays Physical Map Distance (Haversine sum), Optical OTDR Distance (`Physical Distance * (1 + Slack%)`), and Total Dot Count.
+
+3.3 Overlapping Fiber Corridors: Segmented Color Hint, Bubble Picker & Gray-Out Isolation
+- Shared Corridor Visual Hint:
+  - When 1 visible fiber line occupies a path, render it as a solid colored line.
+  - When 2 or more visible fiber lines share the same pole corridor/coordinates, render a single clean **Segmented Multi-Color Line** (alternating short dashes of the exact colors of the overlapping cables with a crisp casing) plus a small floating cable-count badge (e.g., `3`) and junction split-dots where cables branch off.
+- Anchor Bubble Picker on Tap:
+  - Tapping a shared corridor opens a compact floating Anchor Bubble directly above the tap point listing every visible cable at that location with its **Color Swatch**, **Route Name & Core Count**, **Exact Chainage/Meter Mark** at the tap point, and **Repair Count Badge**.
+- Active Selection & Full Gray-Out Rule:
+  - Selecting a specific cable (from the bubble or directly on a single line) smoothly transitions ALL other visible fiber lines and unrelated pins to **monochrome muted gray (`#9E9E9E`)** and makes them non-interactive.
+  - Only the selected fiber line remains in **100% vibrant signature color** with an outer highlight casing, opening its dedicated bottom Inspection Card.
+  - Tapping "X" on the Inspection Card restores all visible cables to their normal colors.
+
+3.4 Strict Visibility, Edit & Delete Controls (Zero-Accidental-Tap Design)
+- Every saved Fiber Route, Asset Pin, and Repair Log has 3 dedicated, explicit action icons in the Manager Drawer and Inspection Card:
+  1) Eye Icon (Visibility Toggle): Toggles visibility ON/OFF. Hidden items are completely non-interactive on the map. Includes a master "Hide All / Show All" toggle.
+  2) Pencil Icon (Isolated Edit Mode): Locks all other map features and enables editing ONLY for that selected route/pin (drag existing dots, tap midpoint `+` dots to insert vertices, delete a selected dot, or flip `0m` origin direction).
+  3) Trash Icon (Delete): Prompts a confirmation dialog before soft-deleting (`isDeleted = true`).
+- Tapping a visible item on the map NEVER moves or edits it directly; it only opens its Inspection Card.
+
+3.5 Magnetic Snap-to-Fiber & Repair History Logging
+- Magnetic Snap Engine:
+  - When logging a repair (via map tap, crosshair, or current offline GPS), project the coordinate perpendicularly onto the nearest visible fiber segment within a `50m` snap radius.
+  - Display a dashed magnetic snap tether with a spring animation locking onto the exact cable and automatically calculating the exact meter mark (chainage) from `0m`.
+  - If snapping onto a multi-color corridor, prompt the user to pick which color-coded cable was repaired.
+- Two Repair Types:
+  1) Single-Point Splice / Closure: Snaps 1 repair pin onto the cable.
+  2) Replaced Cable Section (Span): Snaps Start Point A and End Point B along the cable, rendering a distinct hatched/glowing repair overlay along that replaced segment.
+- Repair Log Metadata: Cable ID, Snapped Coordinates, Meter Mark(s), Timestamp, Technician Name, Cause (`Truck/Vehicle Snag`, `Tree/Branch`, `Typhoon/Wind`, `Rodent`, `Road Work`, `Other`), Hardware (`Dome Closure`, `Inline Closure`, `Mechanical Splice`, `New Span Pulled`), OTDR Loss (dB), and Notes.
+- Span Health Indicator: Each route displays a Repair Counter Badge (e.g., `4 Repairs`) and a chronological Repair History modal to help decide when an aging trunk needs full replacement.
+
+3.6 OTDR Fault Locate & Live Drive-to-Fault HUD
+- Setup Flow:
+  1) Select target fiber line (automatically activates Gray-Out / Solo isolation for other lines).
+  2) Choose Origin (`Start -> End`, `End -> Start`, or start from a specific existing Splice/NAP Pin).
+  3) Enter OTDR fault distance (meters/km) and verify/adjust Slack Factor % (plus optional launch-cable offset).
+- Map & Live GPS Drive HUD:
+  - Places a pulsing red `OTDR FAULT` target marker at the exact calculated coordinate along the drawn route (accounting for Slack Factor %).
+  - Highlights any historical repairs within `100m` of the target as likely fault points.
+  - Top High-Contrast Drive HUD (using tabular monospace numbers) updates live via offline GPS:
+    - Current Snapped Cable Meter Mark (e.g., `Current: 1,980 m`)
+    - Live Countdown Distance to Fault (e.g., `450 m AHEAD` -> `0 m STOP HERE`)
+    - Off-Route alert banner if user strays >60m from the fiber corridor.
+  - One-tap **"Log Repair at Fault"** button transitions directly into the pre-filled Magnetic Snap Repair form.
+
+3.7 Multi-User Offline QR Sync & Conflict Resolution
+- Data Serialization: Serialize plant updates (routes, vertices, pins, repair logs, soft-deletes) to compact JSON -> GZIP compress -> Base64 encode.
+- Dual-Mode QR Generator:
+  - Static QR code for single-route or single-repair sharing (<2 KB).
+  - Animated Rapid-Fire QR Loop (`Frame X/N` at ~5 FPS with sequence headers) for full-database syncs >2 KB.
+- Built-in CameraX + ML Kit QR Scanner:
+  - Captures single or multi-frame animated QR codes in any frame order with a live `0% -> 100%` progress ring.
+  - Also supports `.wisp` / `.json` file export & import as an offline file-sharing fallback.
+- Pre-Import Review & Conflict Confirmation Screen (Mandatory Gate):
+  - Never silently overwrites local data.
+  - Displays a clear summary of acquired items (`+X New Routes`, `+Y New Repair Logs`, `Z Deleted Items`).
+  - Detects conflicts where both devices modified the same `uuid` since last sync, showing a side-by-side comparison (`Your Version` vs. `Scanned QR Version` with timestamps and technician names) and letting the user choose per item: `Keep Scanned (Newer)`, `Keep Mine`, or `Keep Both (Save as Copy)` before tapping **"Confirm & Import"**.
+
+--------------------------------------------------------------------------------
+4. FRONTEND ERGONOMICS & MORPHING ANIMATIONS
+- Field Ergonomics: Minimum `56dp x 56dp` touch targets with `12dp` spacing for bumpy road operation; tabular monospace typography (`tnum`) for non-jittering live meter counters.
+- Purposeful Jetpack Compose Morphing Animations:
+  1) Primary `+` FAB smoothly morphs shape and corner radius into the 4-action speed-dial stack while rotating `+` 45 degrees into `X`.
+  2) Idle map HUD pills smoothly morph via `AnimatedContent` into full-width Drawing HUD or OTDR Drive HUD banners.
+  3) Tapping a cable inside the Corridor Bubble morphs that colored row smoothly into the bottom Selected Fiber Inspection Card while unselected fibers transition over `250ms` to monochrome gray.
+  4) Spring-physics snap tether (`dampingRatio = 0.7f`) when locking a repair marker onto a fiber line, radar pulse rings on the active tail dot and OTDR fault target, and rolling odometer transitions on live meter readouts.
+
+--------------------------------------------------------------------------------
+5. DATABASE SCHEMA (ROOM ENTITIES)
+1. `FiberRouteEntity`: `uuid` (PK), `name`, `coreCount`, `colorHex`, `slackPercent`, `totalPhysicalMeters`, `isVisible`, `updatedAt`, `updatedBy`, `isDeleted`
+2. `FiberVertexEntity`: `uuid` (PK), `routeUuid` (FK), `orderIndex`, `latitude`, `longitude`
+3. `AssetPinEntity`: `uuid` (PK), `routeUuid` (nullable FK), `assetType` (`OLT`, `NAP`, `SPLICE_CLOSURE`, `POLE`, `SLACK_COIL`), `label`, `chainageMeters`, `latitude`, `longitude`, `notes`, `isVisible`, `updatedAt`, `updatedBy`, `isDeleted`
+4. `RepairLogEntity`: `uuid` (PK), `routeUuid` (FK), `repairType` (`POINT_SPLICE`, `REPLACED_SPAN`), `startChainageMeters`, `endChainageMeters` (nullable), `startLat`, `startLng`, `endLat` (nullable), `endLng` (nullable), `cause`, `hardwareUsed`, `otdrLossDb`, `notes`, `repairedAt`, `repairedBy`, `isVisible`, `updatedAt`, `isDeleted`
+
+--------------------------------------------------------------------------------
+6. IMPLEMENTATION INSTRUCTIONS FOR GOOGLE AI STUDIO
+1. Generate the complete, compilable Android project structure in Kotlin + Jetpack Compose.
+2. Provide `build.gradle.kts` dependencies (MapLibre Native Android, Room, Ktor CIO or MapLibre PMTiles loader, CameraX, ML Kit Barcode Scanning, ZXing Core, Material 3).
+3. Implement clean geometric utility functions in Kotlin for:
+   - Haversine segment & cumulative chainage calculation
+   - Perpendicular point-to-polyline projection (Magnetic Snap-to-Fiber)
+   - Interpolation of exact `(Lat, Lng)` at a target meter distance along a polyline (OTDR Fault Pinpointing)
+   - Shared corridor overlap detection for rendering segmented multi-color lines
+   - GZIP + Base64 chunking/reassembly for animated QR sync.
+================================================================================
