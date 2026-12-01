@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -25,10 +26,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -54,19 +57,24 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -101,8 +109,11 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.data.db.AssetPinEntity
@@ -130,6 +141,7 @@ import com.example.ui.components.RepairLogSheet
 import com.example.ui.components.RollingOdometerText
 import com.example.ui.components.RouteSetupDialog
 import com.example.ui.components.formatTimestamp
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.FiberEmerald
 import com.example.ui.theme.OpticalCyan
@@ -138,10 +150,13 @@ import com.example.ui.theme.TabularMonoLarge
 import com.example.ui.theme.TabularMonoMedium
 import com.example.ui.theme.TabularMonoSmall
 import com.example.viewmodel.DrawingInputMode
+import com.example.viewmodel.FeedbackTone
 import com.example.viewmodel.MainUiState
 import com.example.viewmodel.MapInteractionMode
 import com.example.viewmodel.OtdrSession
 import com.example.viewmodel.RepairPickSession
+import com.example.viewmodel.StatusFeedback
+import com.example.viewmodel.VisualBurst
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -154,10 +169,14 @@ fun MainMapScreen(
     onDeleteOfflineMap: (com.example.data.db.OfflineMapEntry) -> Unit,
     onSetStyleMode: (MapStyleMode) -> Unit,
     onSetLabelDensity: (com.example.data.db.LabelDensity) -> Unit,
+    onSetSoundEffectsEnabled: (Boolean) -> Unit = {},
     onSetTechName: (String) -> Unit,
     onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
+    onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> },
     onMapTap: (LatLngPoint, android.graphics.PointF) -> Unit,
     onCenterGps: () -> Unit,
+    onZoomIn: () -> Unit = {},
+    onZoomOut: () -> Unit = {},
     onOpenRouteSetup: () -> Unit,
     onDismissRouteSetup: () -> Unit,
     onStartDrawingRoute: (String, String, String, Double, DrawingInputMode) -> Unit,
@@ -224,6 +243,7 @@ fun MainMapScreen(
 ) {
     var fabExpanded by remember { mutableStateOf(false) }
     var showEditPinMetadataDialog by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
 
     val pmtilesPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -244,8 +264,8 @@ fun MainMapScreen(
     }
 
     // Auto-clear transient status banner after 3.5 seconds
-    LaunchedEffect(state.statusBannerMessage) {
-        if (state.statusBannerMessage != null) {
+    LaunchedEffect(state.statusFeedback?.id) {
+        if (state.statusFeedback != null) {
             delay(3500L)
             onDismissBanner()
         }
@@ -264,16 +284,22 @@ fun MainMapScreen(
         }
     }
 
-    val infinitePulse = rememberInfiniteTransition(label = "radar_pulse")
-    val pulseProgress by infinitePulse.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulse_ring"
-    )
+    val needsPulse = (state.mode == MapInteractionMode.DRAWING && !state.drawingSession?.vertices.isNullOrEmpty()) ||
+        state.otdrSession != null
+    val pulseProgress = if (needsPulse) {
+        val infinitePulse = rememberInfiniteTransition(label = "radar_pulse")
+        infinitePulse.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "pulse_ring"
+        ).value
+    } else {
+        0f
+    }
 
     val activeDraftVertices = when (state.mode) {
         MapInteractionMode.DRAWING -> state.drawingSession?.vertices.orEmpty()
@@ -313,6 +339,7 @@ fun MainMapScreen(
         MapLibreCanvas(
             modifier = Modifier.fillMaxSize(),
             pmtilesHttpUrl = state.pmtilesHttpUrl,
+            glyphsUrlTemplate = state.glyphsUrlTemplate,
             styleMode = state.settings.mapStyleMode,
             labelDensity = state.settings.labelDensity,
             initialLat = state.settings.lastCenterLat,
@@ -322,13 +349,33 @@ fun MainMapScreen(
             pulseProgress = pulseProgress,
             cameraCommand = state.cameraCommand,
             onMapTap = onMapTap,
-            onCameraCenterChanged = onCameraCenterChanged
+            onCameraCenterChanged = onCameraCenterChanged,
+            onCameraMoving = onCameraMoving
         )
+
+        // Animated Spatial Burst Ring when dropping dots, snapping fiber, or deleting
+        CrosshairBurstOverlay(burst = state.visualBurst)
 
         // Precision Center-Screen Crosshair Reticle
         CenterCrosshairOverlay(
             isProminent = state.mode != MapInteractionMode.IDLE,
             accentColor = MaterialTheme.colorScheme.primary
+        )
+
+        // Right-Edge Zoom Controls (+ / z / -) for Desktop Mouse/Touch Precision
+        ZoomControlPill(
+            zoomLevel = state.cameraZoom,
+            onZoomIn = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onZoomIn()
+            },
+            onZoomOut = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onZoomOut()
+            },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp)
         )
 
         // Top Morphing HUD Area
@@ -353,6 +400,7 @@ fun MainMapScreen(
                     MapInteractionMode.IDLE -> IdleTopHud(
                         state = state,
                         onToggleStyle = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val next = if (state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE) {
                                 MapStyleMode.DAY_GLARE
                             } else {
@@ -403,20 +451,15 @@ fun MainMapScreen(
             }
 
             AnimatedVisibility(
-                visible = state.statusBannerMessage != null,
-                enter = slideInVertically { -it } + fadeIn(),
+                visible = state.statusFeedback != null,
+                enter = slideInVertically(spring(dampingRatio = 0.75f)) { -it } + fadeIn(),
                 exit = slideOutVertically { -it } + fadeOut()
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.inverseSurface,
-                    tonalElevation = 6.dp
-                ) {
-                    Text(
-                        text = state.statusBannerMessage.orEmpty(),
-                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                val activeFeedback = state.statusFeedback
+                if (activeFeedback != null) {
+                    SemanticFeedbackBanner(
+                        feedback = activeFeedback,
+                        onDismiss = onDismissBanner
                     )
                 }
             }
@@ -541,11 +584,17 @@ fun MainMapScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     if (state.drawingSession.inputMode == DrawingInputMode.MANUAL) {
+                        val dropInteraction = remember { MutableInteractionSource() }
                         Button(
-                            onClick = onDropDotCrosshair,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDropDotCrosshair()
+                            },
+                            interactionSource = dropInteraction,
                             modifier = Modifier
                                 .weight(1.4f)
                                 .height(60.dp)
+                                .tactilePressScale(dropInteraction)
                                 .testTag("drop_dot_crosshair_button")
                         ) {
                             Icon(Icons.Default.AddLocationAlt, contentDescription = null)
@@ -553,9 +602,14 @@ fun MainMapScreen(
                             Text("Drop Dot @ Crosshair")
                         }
                         OutlinedButton(
-                            onClick = onDropDotGps,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDropDotGps()
+                            },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                                contentColor = MaterialTheme.colorScheme.onSurface
                             ),
                             modifier = Modifier
                                 .weight(0.8f)
@@ -568,7 +622,10 @@ fun MainMapScreen(
                         }
                     } else {
                         Button(
-                            onClick = onDropDotGps,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDropDotGps()
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .height(60.dp)
@@ -591,11 +648,17 @@ fun MainMapScreen(
                         .fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    val snapInteraction = remember { MutableInteractionSource() }
                     Button(
-                        onClick = onSnapRepairCrosshair,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSnapRepairCrosshair()
+                        },
+                        interactionSource = snapInteraction,
                         modifier = Modifier
                             .weight(1.3f)
                             .height(60.dp)
+                            .tactilePressScale(snapInteraction)
                             .testTag("snap_repair_crosshair_button")
                     ) {
                         Icon(Icons.Default.AddLocationAlt, contentDescription = null)
@@ -610,9 +673,14 @@ fun MainMapScreen(
                         Text(label)
                     }
                     OutlinedButton(
-                        onClick = onSnapRepairGps,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSnapRepairGps()
+                        },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            contentColor = MaterialTheme.colorScheme.onSurface
                         ),
                         modifier = Modifier
                             .weight(0.9f)
@@ -700,13 +768,19 @@ fun MainMapScreen(
                         }
                     }
 
+                    val fabInteraction = remember { MutableInteractionSource() }
                     FloatingActionButton(
-                        onClick = { fabExpanded = !fabExpanded },
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            fabExpanded = !fabExpanded
+                        },
+                        interactionSource = fabInteraction,
                         shape = RoundedCornerShape(fabCorner),
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier
                             .size(62.dp)
+                            .tactilePressScale(fabInteraction)
                             .testTag("primary_add_fab")
                     ) {
                         Icon(
@@ -739,7 +813,10 @@ fun MainMapScreen(
                             onClose = onDismissSelection,
                             onToggleVisibility = { onToggleRepairVisibility(r.uuid, r.isVisible) },
                             onShareQr = { onExportRepairQr(r) },
-                            onDelete = { onRequestDeleteRepair(r) }
+                            onDelete = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onRequestDeleteRepair(r)
+                            }
                         )
                     }
                     state.selectedPin != null -> {
@@ -749,7 +826,10 @@ fun MainMapScreen(
                             onClose = onDismissSelection,
                             onToggleVisibility = { onTogglePinVisibility(pin.uuid, pin.isVisible) },
                             onEdit = { onStartEditPin(pin) },
-                            onDelete = { onRequestDeletePin(pin) }
+                            onDelete = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onRequestDeletePin(pin)
+                            }
                         )
                     }
                     selectedRoute != null -> {
@@ -758,7 +838,10 @@ fun MainMapScreen(
                             onClose = onDismissSelection,
                             onToggleVisibility = { onToggleRouteVisibility(selectedRoute.route.uuid, selectedRoute.route.isVisible) },
                             onEdit = { onStartEditRoute(selectedRoute) },
-                            onDelete = { onRequestDeleteRoute(selectedRoute.route) },
+                            onDelete = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onRequestDeleteRoute(selectedRoute.route)
+                            },
                             onOpenHistory = { onOpenRepairHistory(selectedRoute.route.uuid) },
                             onLaunchOtdr = { onSetShowOtdrSetup(true) },
                             onShareQr = { onExportRouteQr(selectedRoute) }
@@ -842,6 +925,7 @@ fun MainMapScreen(
             onDeleteMap = onDeleteOfflineMap,
             onStyleModeChange = onSetStyleMode,
             onLabelDensityChange = onSetLabelDensity,
+            onSoundEffectsChange = onSetSoundEffectsEnabled,
             onSaveTechnicianName = onSetTechName
         )
     }
@@ -914,6 +998,153 @@ fun MainMapScreen(
 }
 
 @Composable
+private fun SemanticFeedbackBanner(
+    feedback: StatusFeedback,
+    onDismiss: () -> Unit
+) {
+    val (accentColor, icon) = when (feedback.tone) {
+        FeedbackTone.SUCCESS -> FiberEmerald to Icons.Default.CheckCircle
+        FeedbackTone.DELETE -> AlertCrimson to Icons.Default.DeleteSweep
+        FeedbackTone.WARNING -> SignalAmber to Icons.Default.Warning
+        FeedbackTone.ERROR -> AlertCrimson to Icons.Default.ErrorOutline
+        FeedbackTone.INFO -> OpticalCyan to Icons.Default.Info
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.85f)),
+        tonalElevation = 8.dp,
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .widthIn(max = 560.dp)
+            .clickable(onClick = onDismiss)
+            .testTag("status_feedback_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = feedback.message,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Dismiss notification",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun CrosshairBurstOverlay(burst: VisualBurst?) {
+    if (burst == null) return
+    val progress = remember(burst.id) { Animatable(0f) }
+    LaunchedEffect(burst.id) {
+        progress.snapTo(0f)
+        progress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing)
+        )
+    }
+    val p = progress.value
+    if (p >= 1f) return
+    val ringColor = when (burst.tone) {
+        FeedbackTone.SUCCESS -> FiberEmerald
+        FeedbackTone.DELETE, FeedbackTone.ERROR -> AlertCrimson
+        FeedbackTone.WARNING -> SignalAmber
+        FeedbackTone.INFO -> OpticalCyan
+    }
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Canvas(modifier = Modifier.size(96.dp)) {
+            val radius = (size.minDimension * 0.16f) + (size.minDimension * 0.34f * p)
+            val alpha = (1f - p).coerceIn(0f, 1f) * 0.85f
+            drawCircle(
+                color = ringColor.copy(alpha = alpha * 0.25f),
+                radius = radius
+            )
+            drawCircle(
+                color = ringColor.copy(alpha = alpha),
+                radius = radius,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = (3.dp * (1f - p * 0.5f)).toPx())
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZoomControlPill(
+    zoomLevel: Double,
+    onZoomIn: () -> Unit,
+    onZoomOut: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val zoomInInteraction = remember { MutableInteractionSource() }
+    val zoomOutInteraction = remember { MutableInteractionSource() }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+        modifier = modifier.testTag("zoom_control_pill")
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.width(48.dp)
+        ) {
+            IconButton(
+                onClick = onZoomIn,
+                interactionSource = zoomInInteraction,
+                modifier = Modifier
+                    .size(48.dp)
+                    .tactilePressScale(zoomInInteraction, pressedScale = 0.86f)
+                    .testTag("zoom_in_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = "Zoom in",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = String.format(java.util.Locale.US, "z%.0f", zoomLevel),
+                style = TabularMonoSmall,
+                color = MaterialTheme.colorScheme.primary
+            )
+            IconButton(
+                onClick = onZoomOut,
+                interactionSource = zoomOutInteraction,
+                modifier = Modifier
+                    .size(48.dp)
+                    .tactilePressScale(zoomOutInteraction, pressedScale = 0.86f)
+                    .testTag("zoom_out_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Remove,
+                    contentDescription = "Zoom out",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CenterCrosshairOverlay(
     isProminent: Boolean,
     accentColor: Color
@@ -956,11 +1187,14 @@ private fun IdleTopHud(
     onOpenScanner: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    val isNight = state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE
     Surface(
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.93f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         tonalElevation = 6.dp,
-        shadowElevation = 6.dp,
+        shadowElevation = 8.dp,
         modifier = Modifier
             .widthIn(max = 600.dp)
             .fillMaxWidth()
@@ -969,15 +1203,22 @@ private fun IdleTopHud(
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Column(modifier = Modifier.weight(1f).padding(start = 4.dp)) {
-                Text("FiberTrace OSP", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "${state.settings.activeMap.name} • ${state.routes.size} routes",
+                    text = "FiberTrace OSP",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${state.settings.activeMap.name} • ${state.routes.size} routes",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             IconButton(
@@ -985,37 +1226,50 @@ private fun IdleTopHud(
                 modifier = Modifier.size(48.dp).testTag("quick_theme_toggle")
             ) {
                 Icon(
-                    if (state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE) {
-                        Icons.Default.WbSunny
-                    } else {
-                        Icons.Default.DarkMode
-                    },
-                    contentDescription = "Toggle Day-Glare / Night Outage"
+                    imageVector = if (isNight) Icons.Default.WbSunny else Icons.Default.DarkMode,
+                    contentDescription = "Toggle Day-Glare / Night Outage",
+                    tint = if (isNight) SignalAmber else MaterialTheme.colorScheme.onSurface
                 )
             }
             IconButton(
                 onClick = onOpenManager,
                 modifier = Modifier.size(48.dp).testTag("open_manager_button")
             ) {
-                Icon(Icons.Default.Layers, contentDescription = "Plant Manager")
+                Icon(
+                    imageVector = Icons.Default.Layers,
+                    contentDescription = "Plant Manager",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
             IconButton(
                 onClick = onExportQr,
                 modifier = Modifier.size(48.dp).testTag("export_full_qr_button")
             ) {
-                Icon(Icons.Default.QrCode2, contentDescription = "Export Plant QR")
+                Icon(
+                    imageVector = Icons.Default.QrCode2,
+                    contentDescription = "Export Plant QR",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
             IconButton(
                 onClick = onOpenScanner,
                 modifier = Modifier.size(48.dp).testTag("scan_qr_button")
             ) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan Sync QR")
+                Icon(
+                    imageVector = Icons.Default.QrCodeScanner,
+                    contentDescription = "Scan Sync QR",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
             IconButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.size(48.dp).testTag("open_settings_button")
             ) {
-                Icon(Icons.Default.Settings, contentDescription = "Map Settings")
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Map Settings",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
         }
     }
@@ -1035,7 +1289,10 @@ private fun DrawingTopHud(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         tonalElevation = 8.dp,
+        shadowElevation = 8.dp,
         modifier = Modifier
             .widthIn(max = 600.dp)
             .fillMaxWidth()
@@ -1075,7 +1332,7 @@ private fun DrawingTopHud(
                     RollingOdometerText(
                         text = GeoMath.formatCompactMeters(session.opticalMeters),
                         style = TabularMonoLarge,
-                        color = OpticalCyan
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -1156,7 +1413,10 @@ private fun EditRouteTopHud(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         tonalElevation = 8.dp,
+        shadowElevation = 8.dp,
         modifier = Modifier
             .widthIn(max = 600.dp)
             .fillMaxWidth()
@@ -1228,6 +1488,9 @@ private fun EditPinTopHud(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shadowElevation = 8.dp,
         modifier = Modifier
             .widthIn(max = 600.dp)
             .fillMaxWidth()
@@ -1266,7 +1529,10 @@ private fun RepairPickTopHud(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         tonalElevation = 8.dp,
+        shadowElevation = 8.dp,
         modifier = Modifier
             .widthIn(max = 600.dp)
             .fillMaxWidth()
@@ -1333,7 +1599,9 @@ private fun OtdrDriveTopHud(
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         tonalElevation = 8.dp,
+        shadowElevation = 8.dp,
         modifier = Modifier
             .widthIn(max = 600.dp)
             .fillMaxWidth()
@@ -1434,17 +1702,29 @@ private fun SpeedDialActionPill(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val haptics = LocalHapticFeedback.current
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .tactilePressScale(interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+            )
             .testTag(testTag)
     ) {
         Surface(
             shape = RoundedCornerShape(12.dp),
             color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             tonalElevation = 6.dp
         ) {
             Text(
@@ -1456,7 +1736,7 @@ private fun SpeedDialActionPill(
         Surface(
             shape = RoundedCornerShape(18.dp),
             color = containerColor,
-            contentColor = Color.Black,
+            contentColor = if (containerColor == AlertCrimson) Color.White else Color.Black,
             tonalElevation = 6.dp,
             modifier = Modifier.size(56.dp)
         ) {

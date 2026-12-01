@@ -1,11 +1,13 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -28,7 +30,9 @@ private val NightOutageColorScheme = darkColorScheme(
     onSurface = TextOnDarkPrimary,
     surfaceVariant = ObsidianSurfaceHigh,
     onSurfaceVariant = TextOnDarkSecondary,
-    outline = ObsidianBorder
+    outline = ObsidianBorder,
+    inverseSurface = Color(0xFFF1F5F9),
+    inverseOnSurface = Color(0xFF0F172A)
 )
 
 private val DayGlareColorScheme = lightColorScheme(
@@ -50,7 +54,9 @@ private val DayGlareColorScheme = lightColorScheme(
     onSurface = TextOnLightPrimary,
     surfaceVariant = DaylightSurfaceHigh,
     onSurfaceVariant = TextOnLightSecondary,
-    outline = DaylightBorder
+    outline = DaylightBorder,
+    inverseSurface = Color(0xFF0F172A),
+    inverseOnSurface = Color(0xFFF8FAFC)
 )
 
 val FiberTraceShapes = Shapes(
@@ -69,7 +75,10 @@ fun FiberTraceTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,
-        shapes = FiberTraceShapes,
-        content = content
-    )
+        shapes = FiberTraceShapes
+    ) {
+        CompositionLocalProvider(LocalContentColor provides colorScheme.onSurface) {
+            content()
+        }
+    }
 }

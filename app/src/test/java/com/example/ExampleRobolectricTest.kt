@@ -2,13 +2,21 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.audio.SoundCue
+import com.example.audio.SoundEffectsManager
 import com.example.data.db.DefaultAgusanDelSurMap
+import com.example.data.db.LabelDensity
+import com.example.data.db.MapStyleMode
 import com.example.data.db.OfflineMapEntry
 import com.example.data.db.OfflineMapSourceType
 import com.example.data.db.PreferencesRepository
+import com.example.map.LocalPmTilesServer
+import com.example.map.MapStyleBuilder
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -16,6 +24,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.HttpURLConnection
+import java.net.URL
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -84,5 +94,100 @@ class ExampleRobolectricTest {
         val blockedAgain = repo.deleteMapIfAllowed(DefaultAgusanDelSurMap.id)
         assertNull(blockedAgain)
         assertEquals(1, repo.settingsFlow.first().offlineMaps.size)
+    }
+
+    @Test
+    fun `local pmtiles server serves Agusan del Sur range bytes and offline glyphs`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val server = LocalPmTilesServer(context)
+        try {
+            val meta = server.startWithAsset(DefaultAgusanDelSurMap.uriOrAssetPath, "agusan_test.pmtiles")
+            assertTrue(meta.contains(8.5350, 125.7550)) // Province center
+            assertTrue(meta.contains(8.5060, 125.9780)) // San Francisco
+            assertTrue(meta.contains(8.7140, 125.7480)) // Bayugan City
+            assertTrue(meta.contains(8.0490, 126.0640)) // Trento
+            assertTrue(meta.contains(8.6780, 125.6470)) // Esperanza
+            assertTrue(meta.contains(8.1870, 125.8470)) // Loreto
+            assertFalse(meta.contains(14.5995, 120.9842)) // Manila is outside Agusan del Sur bounds
+
+            val pmtilesUrl = server.getActivePmtilesUrl()
+            assertNotNull(pmtilesUrl)
+            val conn = (URL(pmtilesUrl).openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Range", "bytes=0-126")
+            }
+            assertEquals(206, conn.responseCode)
+            val bytes = conn.inputStream.use { it.readBytes() }
+            assertEquals(127, bytes.size)
+            assertEquals("PMTiles", String(bytes, 0, 7, Charsets.US_ASCII))
+            assertEquals(3, bytes[7].toInt() and 0xFF)
+            conn.disconnect()
+
+            val glyphsUrl = server.getGlyphsUrlTemplate()!!
+                .replace("{fontstack}", "Noto%20Sans%20Regular")
+                .replace("{range}", "0-255")
+            val gConn = URL(glyphsUrl).openConnection() as HttpURLConnection
+            assertEquals(200, gConn.responseCode)
+            val glyphPbf = gConn.inputStream.use { it.readBytes() }
+            assertTrue("Expected bundled Noto Sans 0-255 glyph PBF", glyphPbf.size > 50_000)
+            gConn.disconnect()
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `map style builder uses valid match filters water lines and tiered place labels`() {
+        val jsonStr = MapStyleBuilder.buildStyleJson(
+            pmtilesHttpUrl = "http://127.0.0.1:9999/maps/agusan.pmtiles",
+            glyphsUrlTemplate = "http://127.0.0.1:9999/glyphs/{fontstack}/{range}.pbf",
+            styleMode = MapStyleMode.NIGHT_OUTAGE,
+            labelDensity = LabelDensity.ALL
+        )
+        val root = JSONObject(jsonStr)
+        assertEquals("http://127.0.0.1:9999/glyphs/{fontstack}/{range}.pbf", root.getString("glyphs"))
+        val layers = root.getJSONArray("layers")
+        val layerIds = (0 until layers.length()).map { layers.getJSONObject(it).getString("id") }
+        assertTrue(layerIds.contains("earth-base"))
+        assertTrue(layerIds.contains("landuse-base"))
+        assertTrue(layerIds.contains("water-fill"))
+        assertTrue(layerIds.contains("water-line"))
+        assertTrue(layerIds.contains("boundaries-region"))
+        assertTrue(layerIds.contains("pm-roads-major"))
+        assertTrue(layerIds.contains("pm-place-puroks"))
+        assertTrue(layerIds.contains("pm-place-barangays"))
+        assertTrue(layerIds.contains("pm-place-labels"))
+        assertTrue(layerIds.contains("roads-major"))
+        assertTrue(layerIds.contains("place-labels"))
+
+        val roadsMajor = (0 until layers.length())
+            .map { layers.getJSONObject(it) }
+            .first { it.getString("id") == "roads-major" }
+        assertEquals("match", roadsMajor.getJSONArray("filter").getString(0))
+    }
+
+    @Test
+    fun `sound effects manager builds bounded non-empty pcm waveforms for all cues`() {
+        SoundCue.entries.forEach { cue ->
+            val pcm = SoundEffectsManager.buildWaveform(cue)
+            assertTrue("Expected non-empty waveform for $cue", pcm.isNotEmpty())
+            val maxSample = pcm.maxOf { kotlin.math.abs(it.toInt()) }
+            assertTrue("Expected audible energy for $cue", maxSample > 500)
+        }
+        val deletePcm = SoundEffectsManager.buildWaveform(SoundCue.DELETE_CONFIRMED)
+        val tickPcm = SoundEffectsManager.buildWaveform(SoundCue.TAP_TICK)
+        assertTrue("Delete confirmation sound should be more substantial than tap tick", deletePcm.size > tickPcm.size)
+    }
+
+    @Test
+    fun `sound effects preference defaults to true and persists updates`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = PreferencesRepository(context)
+        assertTrue(repo.settingsFlow.first().soundEffectsEnabled)
+
+        repo.setSoundEffectsEnabled(false)
+        assertFalse(repo.settingsFlow.first().soundEffectsEnabled)
+
+        repo.setSoundEffectsEnabled(true)
+        assertTrue(repo.settingsFlow.first().soundEffectsEnabled)
     }
 }

@@ -4,9 +4,9 @@ import androidx.compose.ui.graphics.Color
 
 // Core OSP Field Palette
 val ObsidianBg = Color(0xFF0B111E)
-val ObsidianSurface = Color(0xFF121B2E)
-val ObsidianSurfaceHigh = Color(0xFF1A2640)
-val ObsidianBorder = Color(0xFF283757)
+val ObsidianSurface = Color(0xFF141E33)
+val ObsidianSurfaceHigh = Color(0xFF1E2C47)
+val ObsidianBorder = Color(0xFF3E5680)
 
 val DaylightBg = Color(0xFFF3F6FA)
 val DaylightSurface = Color(0xFFFFFFFF)
@@ -24,7 +24,7 @@ val FiberEmeraldDark = Color(0xFF059669)
 val MutedGray = Color(0xFF9E9E9E)
 
 val TextOnDarkPrimary = Color(0xFFF8FAFC)
-val TextOnDarkSecondary = Color(0xFF94A3B8)
+val TextOnDarkSecondary = Color(0xFFCBD5E1)
 val TextOnLightPrimary = Color(0xFF0F172A)
 val TextOnLightSecondary = Color(0xFF475569)
 

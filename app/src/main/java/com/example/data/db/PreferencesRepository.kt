@@ -3,6 +3,7 @@ package com.example.data.db
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -49,9 +50,9 @@ val DefaultAgusanDelSurMap = OfflineMapEntry(
     name = "Agusan del Sur (Full Province)",
     sourceType = OfflineMapSourceType.ASSET,
     uriOrAssetPath = "agusan_del_sur_default.pmtiles",
-    fileSizeBytes = 118_605L,
-    centerLat = 8.5200,
-    centerLng = 125.9153,
+    fileSizeBytes = 9_897_273L,
+    centerLat = 8.5350,
+    centerLng = 125.7550,
     centerZoom = 9,
     isBuiltIn = true
 )
@@ -64,7 +65,8 @@ data class UserSettings(
     val technicianName: String = "OSP-Tech-01",
     val lastCenterLat: Double = DefaultAgusanDelSurMap.centerLat,
     val lastCenterLng: Double = DefaultAgusanDelSurMap.centerLng,
-    val lastZoom: Double = 9.5
+    val lastZoom: Double = 9.5,
+    val soundEffectsEnabled: Boolean = true
 ) {
     val activeMap: OfflineMapEntry
         get() = offlineMaps.find { it.id == activeMapId } ?: offlineMaps.firstOrNull() ?: DefaultAgusanDelSurMap
@@ -87,12 +89,17 @@ class PreferencesRepository(private val context: Context) {
         val LAST_LAT = doublePreferencesKey("last_lat")
         val LAST_LNG = doublePreferencesKey("last_lng")
         val LAST_ZOOM = doublePreferencesKey("last_zoom")
+        val SOUND_EFFECTS_ENABLED = booleanPreferencesKey("sound_effects_enabled")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
-        val parsedMaps = prefs[Keys.OFFLINE_MAPS_JSON]?.let { json ->
+        val rawMaps = prefs[Keys.OFFLINE_MAPS_JSON]?.let { json ->
             runCatching { mapListAdapter.fromJson(json) }.getOrNull()
         }?.takeIf { it.isNotEmpty() } ?: listOf(DefaultAgusanDelSurMap)
+
+        val parsedMaps = rawMaps.map { entry ->
+            if (entry.id == DefaultAgusanDelSurMap.id) DefaultAgusanDelSurMap else entry
+        }
 
         val storedActiveId = prefs[Keys.ACTIVE_MAP_ID]
         val validActiveId = if (parsedMaps.any { it.id == storedActiveId }) {
@@ -113,7 +120,8 @@ class PreferencesRepository(private val context: Context) {
             technicianName = prefs[Keys.TECHNICIAN_NAME] ?: "OSP-Tech-01",
             lastCenterLat = prefs[Keys.LAST_LAT] ?: DefaultAgusanDelSurMap.centerLat,
             lastCenterLng = prefs[Keys.LAST_LNG] ?: DefaultAgusanDelSurMap.centerLng,
-            lastZoom = prefs[Keys.LAST_ZOOM] ?: 9.5
+            lastZoom = prefs[Keys.LAST_ZOOM] ?: 9.5,
+            soundEffectsEnabled = prefs[Keys.SOUND_EFFECTS_ENABLED] ?: true
         )
     }
 
@@ -186,6 +194,12 @@ class PreferencesRepository(private val context: Context) {
             prefs[Keys.LAST_LAT] = lat
             prefs[Keys.LAST_LNG] = lng
             prefs[Keys.LAST_ZOOM] = zoom
+        }
+    }
+
+    suspend fun setSoundEffectsEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.SOUND_EFFECTS_ENABLED] = enabled
         }
     }
 }

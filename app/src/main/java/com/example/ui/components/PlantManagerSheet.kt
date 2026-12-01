@@ -43,6 +43,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -77,6 +79,7 @@ fun PlantManagerSheet(
     onShareRepairQr: (RepairLogEntity) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptics = LocalHapticFeedback.current
     var selectedTab by remember { mutableIntStateOf(0) }
     val anyVisible = routes.any { it.route.isVisible } ||
         pins.any { it.isVisible } ||
@@ -230,7 +233,10 @@ fun PlantManagerSheet(
                                             Icon(Icons.Default.Edit, contentDescription = "Edit route")
                                         }
                                         IconButton(
-                                            onClick = { onDeleteRoute(r) },
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onDeleteRoute(r)
+                                            },
                                             modifier = Modifier.testTag("delete_route_${r.uuid}")
                                         ) {
                                             Icon(
@@ -279,7 +285,12 @@ fun PlantManagerSheet(
                                         IconButton(onClick = { onEditPin(pin) }) {
                                             Icon(Icons.Default.Edit, contentDescription = "Edit pin")
                                         }
-                                        IconButton(onClick = { onDeletePin(pin) }) {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onDeletePin(pin)
+                                            }
+                                        ) {
                                             Icon(
                                                 Icons.Default.Delete,
                                                 contentDescription = "Delete pin",
@@ -339,7 +350,12 @@ fun PlantManagerSheet(
                                                 contentDescription = "Toggle repair visibility"
                                             )
                                         }
-                                        IconButton(onClick = { onDeleteRepair(repair) }) {
+                                        IconButton(
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onDeleteRepair(repair)
+                                            }
+                                        ) {
                                             Icon(
                                                 Icons.Default.Delete,
                                                 contentDescription = "Delete repair",
@@ -362,6 +378,7 @@ private fun EmptyPlantHint(message: String) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth()
     ) {
         Text(

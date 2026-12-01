@@ -6,6 +6,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.audio.SoundCue
+import com.example.audio.SoundEffectsManager
 import com.example.data.db.AppDatabase
 import com.example.data.db.AssetPinEntity
 import com.example.data.db.AssetType
@@ -151,9 +153,29 @@ data class PendingPinPlacement(
     val chainageMeters: Double
 )
 
+enum class FeedbackTone {
+    INFO,
+    SUCCESS,
+    WARNING,
+    DELETE,
+    ERROR
+}
+
+data class StatusFeedback(
+    val message: String,
+    val tone: FeedbackTone = FeedbackTone.INFO,
+    val id: Long = System.nanoTime()
+)
+
+data class VisualBurst(
+    val id: Long,
+    val tone: FeedbackTone
+)
+
 data class MainUiState(
     val settings: UserSettings = UserSettings(),
     val pmtilesHttpUrl: String? = null,
+    val glyphsUrlTemplate: String? = null,
     val routes: List<FiberRouteWithDetails> = emptyList(),
     val pins: List<AssetPinEntity> = emptyList(),
     val repairs: List<RepairLogEntity> = emptyList(),
@@ -185,7 +207,8 @@ data class MainUiState(
     val showQrScanner: Boolean = false,
     val qrScanProgress: QrScanProgress = QrScanProgress(),
     val importPreview: ImportPreview? = null,
-    val statusBannerMessage: String? = null
+    val statusFeedback: StatusFeedback? = null,
+    val visualBurst: VisualBurst? = null
 )
 
 class FiberPlantViewModel(application: Application) : AndroidViewModel(application) {
@@ -196,13 +219,27 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     private val locationTracker = OfflineLocationTracker(application)
     private val pmtilesServer = LocalPmTilesServer(application)
     private val qrAssembler = MultiFrameQrAssembler()
+    private val soundEffects = SoundEffectsManager()
 
     private var cameraCmdCounter = 1L
+    private var feedbackCounter = 1L
+    private var burstCounter = 1L
     private var lastLoadedMapId: String? = null
+
+    private fun feedback(message: String, tone: FeedbackTone = FeedbackTone.INFO): StatusFeedback {
+        feedbackCounter++
+        return StatusFeedback(message = message, tone = tone, id = feedbackCounter)
+    }
+
+    private fun nextBurst(tone: FeedbackTone): VisualBurst {
+        burstCounter++
+        return VisualBurst(id = burstCounter, tone = tone)
+    }
 
     private data class TransientState(
         val mode: MapInteractionMode = MapInteractionMode.IDLE,
         val pmtilesHttpUrl: String? = null,
+        val glyphsUrlTemplate: String? = null,
         val selectedRouteUuid: String? = null,
         val selectedPin: AssetPinEntity? = null,
         val selectedRepair: RepairLogEntity? = null,
@@ -228,7 +265,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val showQrScanner: Boolean = false,
         val qrScanProgress: QrScanProgress = QrScanProgress(),
         val importPreview: ImportPreview? = null,
-        val statusBannerMessage: String? = null
+        val statusFeedback: StatusFeedback? = null,
+        val visualBurst: VisualBurst? = null
     )
 
     private val transient = MutableStateFlow(TransientState())
@@ -245,6 +283,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         MainUiState(
             settings = settings,
             pmtilesHttpUrl = t.pmtilesHttpUrl,
+            glyphsUrlTemplate = t.glyphsUrlTemplate,
             routes = routes,
             pins = pins,
             repairs = repairs,
@@ -276,7 +315,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             showQrScanner = t.showQrScanner,
             qrScanProgress = t.qrScanProgress,
             importPreview = t.importPreview,
-            statusBannerMessage = t.statusBannerMessage
+            statusFeedback = t.statusFeedback,
+            visualBurst = t.visualBurst
         )
     }.stateIn(
         scope = viewModelScope,
@@ -287,10 +327,16 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     init {
         viewModelScope.launch {
             preferencesRepository.settingsFlow.collect { settings ->
+                soundEffects.enabled = settings.soundEffectsEnabled
                 val activeMap = settings.activeMap
                 if (activeMap.id != lastLoadedMapId) {
                     lastLoadedMapId = activeMap.id
-                    mountOfflineMap(activeMap, moveCameraToBounds = false)
+                    mountOfflineMap(
+                        entry = activeMap,
+                        moveCameraToBounds = false,
+                        savedLat = settings.lastCenterLat,
+                        savedLng = settings.lastCenterLng
+                    )
                 }
             }
         }
@@ -309,6 +355,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         super.onCleared()
         locationTracker.stop()
         pmtilesServer.stop()
+        soundEffects.release()
     }
 
     // --- PMTiles & Map Settings ---
@@ -339,9 +386,11 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 lastLoadedMapId = entry.id
                 preferencesRepository.addAndActivateMap(entry)
                 mountOfflineMap(entry, moveCameraToBounds = true)
+                soundEffects.play(SoundCue.SUCCESS_SAVE)
             }.onFailure { err ->
+                soundEffects.play(SoundCue.ERROR_ALERT)
                 transient.value = transient.value.copy(
-                    statusBannerMessage = "PMTiles import failed: ${err.message ?: "Invalid file"}"
+                    statusFeedback = feedback("PMTiles import failed: ${err.message ?: "Invalid file"}", FeedbackTone.ERROR)
                 )
             }
         }
@@ -349,6 +398,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectOfflineMap(entry: OfflineMapEntry) {
         viewModelScope.launch {
+            soundEffects.play(SoundCue.TAP_TICK)
             lastLoadedMapId = entry.id
             preferencesRepository.setActiveMap(entry.id)
             mountOfflineMap(entry, moveCameraToBounds = true)
@@ -359,23 +409,30 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val currentCount = uiState.value.settings.offlineMaps.size
             if (currentCount <= 1) {
+                soundEffects.play(SoundCue.ERROR_ALERT)
                 transient.value = transient.value.copy(
-                    statusBannerMessage = "Cannot delete the last offline map"
+                    statusFeedback = feedback("Cannot delete the last offline map", FeedbackTone.WARNING)
                 )
                 return@launch
             }
             val nextActive = preferencesRepository.deleteMapIfAllowed(entry.id) ?: return@launch
+            soundEffects.play(SoundCue.DELETE_CONFIRMED)
             if (nextActive.id != lastLoadedMapId) {
                 lastLoadedMapId = nextActive.id
                 mountOfflineMap(nextActive, moveCameraToBounds = true)
             }
             transient.value = transient.value.copy(
-                statusBannerMessage = "Removed ${entry.name}"
+                statusFeedback = feedback("Removed map: ${entry.name}", FeedbackTone.DELETE)
             )
         }
     }
 
-    private suspend fun mountOfflineMap(entry: OfflineMapEntry, moveCameraToBounds: Boolean) {
+    private suspend fun mountOfflineMap(
+        entry: OfflineMapEntry,
+        moveCameraToBounds: Boolean,
+        savedLat: Double = transient.value.cameraCenter.latitude,
+        savedLng: Double = transient.value.cameraCenter.longitude
+    ) {
         runCatching {
             val routeToken = "${entry.id}_${System.currentTimeMillis()}.pmtiles"
             val meta = when (entry.sourceType) {
@@ -383,30 +440,65 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 OfflineMapSourceType.SAF_URI -> pmtilesServer.startWithUri(Uri.parse(entry.uriOrAssetPath), routeToken)
             }
             val httpUrl = pmtilesServer.getActivePmtilesUrl()
+            val glyphsUrl = pmtilesServer.getGlyphsUrlTemplate()
+            val shouldRecenter = moveCameraToBounds || !meta.contains(savedLat, savedLng)
             transient.value = transient.value.copy(
                 pmtilesHttpUrl = httpUrl,
-                statusBannerMessage = "Loaded map: ${entry.name}"
+                glyphsUrlTemplate = glyphsUrl,
+                cameraCenter = if (shouldRecenter) LatLngPoint(meta.centerLat, meta.centerLng) else transient.value.cameraCenter,
+                cameraZoom = if (shouldRecenter) meta.centerZoom.toDouble().coerceAtLeast(9.5) else transient.value.cameraZoom,
+                statusFeedback = feedback("Loaded map: ${entry.name}", FeedbackTone.SUCCESS)
             )
-            if (moveCameraToBounds && abs(meta.centerLat) > 0.001 && abs(meta.centerLng) > 0.001) {
-                issueCameraMove(meta.centerLat, meta.centerLng, meta.centerZoom.toDouble())
+            if (shouldRecenter && abs(meta.centerLat) > 0.001 && abs(meta.centerLng) > 0.001) {
+                val targetZoom = meta.centerZoom.toDouble().coerceAtLeast(9.5)
+                issueCameraMove(meta.centerLat, meta.centerLng, targetZoom)
+                preferencesRepository.setLastCamera(meta.centerLat, meta.centerLng, targetZoom)
             }
         }.onFailure { err ->
+            soundEffects.play(SoundCue.ERROR_ALERT)
             transient.value = transient.value.copy(
-                statusBannerMessage = "PMTiles load failed: ${err.message ?: "Invalid file"}"
+                statusFeedback = feedback("PMTiles load failed: ${err.message ?: "Invalid file"}", FeedbackTone.ERROR)
             )
         }
     }
 
     fun setMapStyleMode(mode: MapStyleMode) {
+        soundEffects.play(SoundCue.TAP_TICK)
         viewModelScope.launch { preferencesRepository.setMapStyleMode(mode) }
+        transient.value = transient.value.copy(
+            statusFeedback = feedback("Theme: ${mode.label}", FeedbackTone.INFO)
+        )
     }
 
     fun setLabelDensity(density: LabelDensity) {
+        soundEffects.play(SoundCue.TAP_TICK)
         viewModelScope.launch { preferencesRepository.setLabelDensity(density) }
+        transient.value = transient.value.copy(
+            statusFeedback = feedback("Labels: ${density.label}", FeedbackTone.INFO)
+        )
+    }
+
+    fun setSoundEffectsEnabled(enabled: Boolean) {
+        soundEffects.enabled = enabled
+        viewModelScope.launch { preferencesRepository.setSoundEffectsEnabled(enabled) }
+        if (enabled) {
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
+        }
+        transient.value = transient.value.copy(
+            statusFeedback = feedback(
+                if (enabled) "Sound effects enabled" else "Sound effects muted",
+                if (enabled) FeedbackTone.SUCCESS else FeedbackTone.INFO
+            )
+        )
     }
 
     fun setTechnicianName(name: String) {
+        soundEffects.play(SoundCue.SUCCESS_SAVE)
         viewModelScope.launch { preferencesRepository.setTechnicianName(name) }
+    }
+
+    fun onCameraMoving(center: LatLngPoint, zoom: Double) {
+        transient.value = transient.value.copy(cameraCenter = center, cameraZoom = zoom)
     }
 
     fun onCameraCenterChanged(center: LatLngPoint, zoom: Double) {
@@ -419,14 +511,19 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun centerOnGps() {
         val gps = uiState.value.gpsTelemetry
         if (gps.latitude != null && gps.longitude != null) {
+            soundEffects.play(SoundCue.TAP_TICK)
             issueCameraMove(gps.latitude, gps.longitude, 16.5)
         } else {
-            transient.value = transient.value.copy(statusBannerMessage = "Waiting for GPS satellite fix...")
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Waiting for GPS satellite fix...", FeedbackTone.WARNING)
+            )
         }
     }
 
     fun focusOnRoute(routeDetails: FiberRouteWithDetails) {
         val first = routeDetails.vertices.firstOrNull() ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
         issueCameraMove(first.latitude, first.longitude, 15.8)
         transient.value = transient.value.copy(
             selectedRouteUuid = routeDetails.route.uuid,
@@ -434,6 +531,14 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             selectedRepair = null,
             anchorBubble = null,
             showPlantManagerSheet = false
+        )
+    }
+
+    fun zoomBy(delta: Double) {
+        soundEffects.play(SoundCue.TAP_TICK)
+        cameraCmdCounter++
+        transient.value = transient.value.copy(
+            cameraCommand = MapCameraCommand(cameraCmdCounter, zoomDelta = delta)
         )
     }
 
@@ -445,7 +550,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun dismissBanner() {
-        transient.value = transient.value.copy(statusBannerMessage = null)
+        transient.value = transient.value.copy(statusFeedback = null)
     }
 
     // --- Dialog / Sheet Toggles ---
@@ -484,6 +589,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         inputMode: DrawingInputMode
     ) {
         val cleanName = name.trim().ifEmpty { "Trunk-${(100..999).random()}" }
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.DRAWING,
             showRouteSetupDialog = false,
@@ -498,28 +604,36 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 slackPercent = slackPercent.coerceIn(0.0, 25.0),
                 inputMode = inputMode
             ),
-            statusBannerMessage = if (inputMode == DrawingInputMode.MANUAL) {
-                "Tap map or Drop Dot button to place poles"
-            } else {
-                "GPS Drive Recording active (10m / 15° auto-dot)"
-            }
+            statusFeedback = feedback(
+                if (inputMode == DrawingInputMode.MANUAL) {
+                    "Tap map or Drop Dot button to place poles"
+                } else {
+                    "GPS Drive Recording active (10m / 15° auto-dot)"
+                },
+                FeedbackTone.INFO
+            )
         )
     }
 
     fun switchDrawingInputMode(inputMode: DrawingInputMode) {
         val session = transient.value.drawingSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             drawingSession = session.copy(inputMode = inputMode),
-            statusBannerMessage = if (inputMode == DrawingInputMode.GPS_DRIVE) {
-                "Switched to GPS Drive Auto-Record"
-            } else {
-                "Switched to Manual Dot Placement"
-            }
+            statusFeedback = feedback(
+                if (inputMode == DrawingInputMode.GPS_DRIVE) {
+                    "Switched to GPS Drive Auto-Record"
+                } else {
+                    "Switched to Manual Dot Placement"
+                },
+                FeedbackTone.INFO
+            )
         )
     }
 
     fun toggleGpsDrivePause() {
         val session = transient.value.drawingSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             drawingSession = session.copy(gpsPaused = !session.gpsPaused)
         )
@@ -535,7 +649,10 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         if (gps.latitude != null && gps.longitude != null) {
             appendDrawingVertex(LatLngPoint(gps.latitude, gps.longitude))
         } else {
-            transient.value = transient.value.copy(statusBannerMessage = "No GPS fix available")
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("No GPS fix available", FeedbackTone.WARNING)
+            )
         }
     }
 
@@ -550,13 +667,15 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
         val lastPt = session.lastGpsDropPoint
         if (lastPt == null) {
+            soundEffects.play(SoundCue.DROP_DOT)
             transient.value = t.copy(
                 drawingSession = session.copy(
                     vertices = session.vertices + currentPt,
                     redoStack = emptyList(),
                     lastGpsDropPoint = currentPt,
                     lastGpsDropBearing = gps.effectiveBearing.toDouble()
-                )
+                ),
+                visualBurst = nextBurst(FeedbackTone.INFO)
             )
             return
         }
@@ -566,30 +685,35 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val bearingDelta = session.lastGpsDropBearing?.let { GeoMath.angleDiffDegrees(it, newBearing) } ?: 0.0
 
         if (dist >= 10.0 || (dist >= 3.0 && bearingDelta > 15.0)) {
+            soundEffects.play(SoundCue.DROP_DOT)
             transient.value = t.copy(
                 drawingSession = session.copy(
                     vertices = session.vertices + currentPt,
                     redoStack = emptyList(),
                     lastGpsDropPoint = currentPt,
                     lastGpsDropBearing = newBearing
-                )
+                ),
+                visualBurst = nextBurst(FeedbackTone.INFO)
             )
         }
     }
 
     private fun appendDrawingVertex(pt: LatLngPoint) {
         val session = transient.value.drawingSession ?: return
+        soundEffects.play(SoundCue.DROP_DOT)
         transient.value = transient.value.copy(
             drawingSession = session.copy(
                 vertices = session.vertices + pt,
                 redoStack = emptyList()
-            )
+            ),
+            visualBurst = nextBurst(FeedbackTone.INFO)
         )
     }
 
     fun undoDrawingDot() {
         val session = transient.value.drawingSession ?: return
         if (session.vertices.isEmpty()) return
+        soundEffects.play(SoundCue.UNDO_STEP)
         val removed = session.vertices.last()
         transient.value = transient.value.copy(
             drawingSession = session.copy(
@@ -602,19 +726,24 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun redoDrawingDot() {
         val session = transient.value.drawingSession ?: return
         if (session.redoStack.isEmpty()) return
+        soundEffects.play(SoundCue.DROP_DOT)
         val restored = session.redoStack.last()
         transient.value = transient.value.copy(
             drawingSession = session.copy(
                 vertices = session.vertices + restored,
                 redoStack = session.redoStack.dropLast(1)
-            )
+            ),
+            visualBurst = nextBurst(FeedbackTone.INFO)
         )
     }
 
     fun saveDrawingRoute() {
         val session = transient.value.drawingSession ?: return
         if (session.vertices.size < 2) {
-            transient.value = transient.value.copy(statusBannerMessage = "Place at least 2 dots to save route")
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Place at least 2 dots to save route", FeedbackTone.WARNING)
+            )
             return
         }
         val tech = uiState.value.settings.technicianName
@@ -642,16 +771,22 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             repository.saveRoute(route, vertices)
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 mode = MapInteractionMode.IDLE,
                 drawingSession = null,
                 selectedRouteUuid = route.uuid,
-                statusBannerMessage = "Saved ${route.name} (${GeoMath.formatCompactMeters(route.totalPhysicalMeters)})"
+                statusFeedback = feedback(
+                    "Saved ${route.name} (${GeoMath.formatCompactMeters(route.totalPhysicalMeters)})",
+                    FeedbackTone.SUCCESS
+                ),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
             )
         }
     }
 
     fun cancelDrawingRoute() {
+        soundEffects.play(SoundCue.UNDO_STEP)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.IDLE,
             drawingSession = null
@@ -765,6 +900,12 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun zoomTapToleranceMeters(zoom: Double, lat: Double, dpRadius: Double = 16.0): Double {
+        val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.1)
+        val metersPerDp = (156_543.03392 * cosLat) / Math.pow(2.0, zoom.coerceIn(5.0, 21.0))
+        return (dpRadius * metersPerDp).coerceIn(3.5, 120.0)
+    }
+
     /**
      * Strict "Last-Dot Only" Tap-Undo Rule:
      * Only the most recently placed dot (orderIndex == lastIndex) responds to a map tap as Undo.
@@ -774,7 +915,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val session = transient.value.drawingSession ?: return
         if (session.inputMode != DrawingInputMode.MANUAL) return
 
-        val hitRadius = (24.0 * (15.5 / transient.value.cameraZoom.coerceIn(10.0, 19.0))).coerceIn(10.0, 50.0)
+        val hitRadius = zoomTapToleranceMeters(transient.value.cameraZoom, tap.latitude, dpRadius = 16.0)
         val verts = session.vertices
         if (verts.isNotEmpty()) {
             val lastIdx = verts.lastIndex
@@ -788,8 +929,9 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 GeoMath.haversineMeters(tap, verts[idx]) <= hitRadius
             }
             if (tappedEarlier) {
+                soundEffects.play(SoundCue.ERROR_ALERT)
                 transient.value = transient.value.copy(
-                    statusBannerMessage = "Earlier pole locked — only last dot can tap-undo"
+                    statusFeedback = feedback("Earlier pole locked — only last dot can tap-undo", FeedbackTone.WARNING)
                 )
                 return
             }
@@ -861,6 +1003,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     // --- Isolated Edit Mode ---
 
     fun startEditRoute(details: FiberRouteWithDetails) {
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.EDIT_ROUTE,
             selectedRouteUuid = details.route.uuid,
@@ -873,17 +1016,18 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 vertices = details.vertices.map { LatLngPoint(it.latitude, it.longitude) },
                 selectedVertexIndex = null
             ),
-            statusBannerMessage = "Isolated Edit: tap dot to select, tap + midpoint to insert"
+            statusFeedback = feedback("Isolated Edit: tap dot to select, tap + midpoint to insert", FeedbackTone.INFO)
         )
     }
 
     private fun handleEditRouteTap(tap: LatLngPoint) {
         val edit = transient.value.routeEditSession ?: return
-        val hitRadius = (24.0 * (15.5 / transient.value.cameraZoom.coerceIn(10.0, 19.0))).coerceIn(10.0, 50.0)
+        val hitRadius = zoomTapToleranceMeters(transient.value.cameraZoom, tap.latitude, dpRadius = 16.0)
 
         // 1. Check if tapping an existing vertex dot
         val vertexIdx = edit.vertices.indexOfFirst { GeoMath.haversineMeters(tap, it) <= hitRadius }
         if (vertexIdx >= 0) {
+            soundEffects.play(SoundCue.TAP_TICK)
             val newSel = if (edit.selectedVertexIndex == vertexIdx) null else vertexIdx
             transient.value = transient.value.copy(
                 routeEditSession = edit.copy(selectedVertexIndex = newSel)
@@ -893,10 +1037,12 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
         // 2. If a vertex is selected, tapping map moves that vertex there
         if (edit.selectedVertexIndex != null) {
+            soundEffects.play(SoundCue.DROP_DOT)
             val updated = edit.vertices.toMutableList()
             updated[edit.selectedVertexIndex] = tap
             transient.value = transient.value.copy(
-                routeEditSession = edit.copy(vertices = updated)
+                routeEditSession = edit.copy(vertices = updated),
+                visualBurst = nextBurst(FeedbackTone.INFO)
             )
             return
         }
@@ -908,6 +1054,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 (edit.vertices[i].longitude + edit.vertices[i + 1].longitude) / 2.0
             )
             if (GeoMath.haversineMeters(tap, mid) <= hitRadius) {
+                soundEffects.play(SoundCue.DROP_DOT)
                 val updated = edit.vertices.toMutableList()
                 updated.add(i + 1, mid)
                 transient.value = transient.value.copy(
@@ -915,7 +1062,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                         vertices = updated,
                         selectedVertexIndex = i + 1
                     ),
-                    statusBannerMessage = "Inserted midpoint vertex #${i + 2}"
+                    statusFeedback = feedback("Inserted midpoint vertex #${i + 2}", FeedbackTone.INFO),
+                    visualBurst = nextBurst(FeedbackTone.INFO)
                 )
                 return
             }
@@ -925,10 +1073,12 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun moveSelectedEditVertexToCrosshair() {
         val edit = transient.value.routeEditSession ?: return
         val idx = edit.selectedVertexIndex ?: return
+        soundEffects.play(SoundCue.DROP_DOT)
         val updated = edit.vertices.toMutableList()
         updated[idx] = transient.value.cameraCenter
         transient.value = transient.value.copy(
-            routeEditSession = edit.copy(vertices = updated)
+            routeEditSession = edit.copy(vertices = updated),
+            visualBurst = nextBurst(FeedbackTone.INFO)
         )
     }
 
@@ -936,23 +1086,29 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val edit = transient.value.routeEditSession ?: return
         val idx = edit.selectedVertexIndex ?: return
         if (edit.vertices.size <= 2) {
-            transient.value = transient.value.copy(statusBannerMessage = "Route must keep at least 2 dots")
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Route must keep at least 2 dots", FeedbackTone.WARNING)
+            )
             return
         }
+        soundEffects.play(SoundCue.UNDO_STEP)
         val updated = edit.vertices.toMutableList().apply { removeAt(idx) }
         transient.value = transient.value.copy(
-            routeEditSession = edit.copy(vertices = updated, selectedVertexIndex = null)
+            routeEditSession = edit.copy(vertices = updated, selectedVertexIndex = null),
+            statusFeedback = feedback("Removed vertex dot", FeedbackTone.DELETE)
         )
     }
 
     fun flipEditRouteOrigin() {
         val edit = transient.value.routeEditSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             routeEditSession = edit.copy(
                 vertices = edit.vertices.reversed(),
                 selectedVertexIndex = null
             ),
-            statusBannerMessage = "Flipped 0m origin direction"
+            statusFeedback = feedback("Flipped 0m origin direction", FeedbackTone.INFO)
         )
     }
 
@@ -975,16 +1131,19 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             repository.saveRoute(updatedRoute, updatedVerts)
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 mode = MapInteractionMode.IDLE,
                 routeEditSession = null,
                 selectedRouteUuid = updatedRoute.uuid,
-                statusBannerMessage = "Updated ${updatedRoute.name}"
+                statusFeedback = feedback("Updated ${updatedRoute.name}", FeedbackTone.SUCCESS),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
             )
         }
     }
 
     fun cancelEditRoute() {
+        soundEffects.play(SoundCue.UNDO_STEP)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.IDLE,
             routeEditSession = null
@@ -997,6 +1156,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val center = transient.value.cameraCenter
         val visibleRoutes = uiState.value.routes.filter { it.route.isVisible }
         val snap = CorridorEngine.queryRoutesAtPoint(center, visibleRoutes, maxRadiusMeters = 50.0).firstOrNull()
+        soundEffects.play(if (snap != null) SoundCue.SNAP_LOCK else SoundCue.DROP_DOT)
         transient.value = transient.value.copy(
             pendingPinPlacement = PendingPinPlacement(
                 latitude = snap?.snap?.snappedPoint?.latitude ?: center.latitude,
@@ -1005,7 +1165,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 snappedRouteName = snap?.routeWithDetails?.route?.name,
                 chainageMeters = snap?.snap?.chainageMeters ?: 0.0
             ),
-            anchorBubble = null
+            anchorBubble = null,
+            visualBurst = nextBurst(if (snap != null) FeedbackTone.SUCCESS else FeedbackTone.INFO)
         )
     }
 
@@ -1033,15 +1194,18 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         )
         viewModelScope.launch {
             repository.upsertPin(pin)
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 pendingPinPlacement = null,
                 selectedPin = pin,
-                statusBannerMessage = "Saved ${assetType.shortCode} pin: $cleanLabel"
+                statusFeedback = feedback("Saved ${assetType.shortCode} pin: $cleanLabel", FeedbackTone.SUCCESS),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
             )
         }
     }
 
     fun startEditPin(pin: AssetPinEntity) {
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.EDIT_PIN,
             selectedPin = pin,
@@ -1049,7 +1213,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             selectedRepair = null,
             showPlantManagerSheet = false,
             pinEditSession = PinEditSession(pin),
-            statusBannerMessage = "Tap map or Move Pin Here to reposition ${pin.label}"
+            statusFeedback = feedback("Tap map or Move Pin Here to reposition ${pin.label}", FeedbackTone.INFO)
         )
     }
 
@@ -1065,6 +1229,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val session = transient.value.pinEditSession ?: return
         val visibleRoutes = uiState.value.routes.filter { it.route.isVisible }
         val snap = CorridorEngine.queryRoutesAtPoint(target, visibleRoutes, maxRadiusMeters = 50.0).firstOrNull()
+        soundEffects.play(if (snap != null) SoundCue.SNAP_LOCK else SoundCue.DROP_DOT)
         val updated = session.pin.copy(
             latitude = snap?.snap?.snappedPoint?.latitude ?: target.latitude,
             longitude = snap?.snap?.snappedPoint?.longitude ?: target.longitude,
@@ -1073,7 +1238,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         )
         transient.value = transient.value.copy(
             pinEditSession = session.copy(pin = updated),
-            selectedPin = updated
+            selectedPin = updated,
+            visualBurst = nextBurst(FeedbackTone.INFO)
         )
     }
 
@@ -1088,16 +1254,19 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         )
         viewModelScope.launch {
             repository.upsertPin(saved)
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 mode = MapInteractionMode.IDLE,
                 pinEditSession = null,
                 selectedPin = saved,
-                statusBannerMessage = "Updated ${saved.label}"
+                statusFeedback = feedback("Updated ${saved.label}", FeedbackTone.SUCCESS),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
             )
         }
     }
 
     fun cancelEditPin() {
+        soundEffects.play(SoundCue.UNDO_STEP)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.IDLE,
             pinEditSession = null
@@ -1107,18 +1276,21 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     // --- Soft Delete with Confirmation ---
 
     fun requestDeleteRoute(route: FiberRouteEntity) {
+        soundEffects.play(SoundCue.DELETE_WARNING)
         transient.value = transient.value.copy(
             deleteConfirmTarget = DeleteConfirmTarget.Route(route.uuid, route.name)
         )
     }
 
     fun requestDeletePin(pin: AssetPinEntity) {
+        soundEffects.play(SoundCue.DELETE_WARNING)
         transient.value = transient.value.copy(
             deleteConfirmTarget = DeleteConfirmTarget.Pin(pin.uuid, pin.label)
         )
     }
 
     fun requestDeleteRepair(repair: RepairLogEntity) {
+        soundEffects.play(SoundCue.DELETE_WARNING)
         transient.value = transient.value.copy(
             deleteConfirmTarget = DeleteConfirmTarget.Repair(
                 repair.uuid,
@@ -1138,26 +1310,32 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             when (target) {
                 is DeleteConfirmTarget.Route -> {
                     repository.softDeleteRoute(target.uuid, tech)
+                    soundEffects.play(SoundCue.DELETE_CONFIRMED)
                     transient.value = transient.value.copy(
                         deleteConfirmTarget = null,
                         selectedRouteUuid = if (transient.value.selectedRouteUuid == target.uuid) null else transient.value.selectedRouteUuid,
-                        statusBannerMessage = "Deleted route ${target.label}"
+                        statusFeedback = feedback("Deleted route ${target.label}", FeedbackTone.DELETE),
+                        visualBurst = nextBurst(FeedbackTone.DELETE)
                     )
                 }
                 is DeleteConfirmTarget.Pin -> {
                     repository.softDeletePin(target.uuid, tech)
+                    soundEffects.play(SoundCue.DELETE_CONFIRMED)
                     transient.value = transient.value.copy(
                         deleteConfirmTarget = null,
                         selectedPin = null,
-                        statusBannerMessage = "Deleted pin ${target.label}"
+                        statusFeedback = feedback("Deleted pin ${target.label}", FeedbackTone.DELETE),
+                        visualBurst = nextBurst(FeedbackTone.DELETE)
                     )
                 }
                 is DeleteConfirmTarget.Repair -> {
                     repository.softDeleteRepair(target.uuid, tech)
+                    soundEffects.play(SoundCue.DELETE_CONFIRMED)
                     transient.value = transient.value.copy(
                         deleteConfirmTarget = null,
                         selectedRepair = null,
-                        statusBannerMessage = "Deleted repair log"
+                        statusFeedback = feedback("Deleted repair log", FeedbackTone.DELETE),
+                        visualBurst = nextBurst(FeedbackTone.DELETE)
                     )
                 }
             }
@@ -1167,18 +1345,20 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     // --- Magnetic Snap-to-Fiber & Repair Logging ---
 
     fun startRepairPickMode(repairType: RepairType = RepairType.POINT_SPLICE) {
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.REPAIR_PICK,
             selectedPin = null,
             selectedRepair = null,
             anchorBubble = null,
             repairPickSession = RepairPickSession(repairType = repairType),
-            statusBannerMessage = "Tap fiber (50m magnetic snap) or use Crosshair/GPS"
+            statusFeedback = feedback("Tap fiber (50m magnetic snap) or use Crosshair/GPS", FeedbackTone.INFO)
         )
     }
 
     fun setRepairPickType(repairType: RepairType) {
         val session = transient.value.repairPickSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             repairPickSession = RepairPickSession(repairType = repairType)
         )
@@ -1193,7 +1373,10 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         if (gps.latitude != null && gps.longitude != null) {
             handleRepairPickTap(LatLngPoint(gps.latitude, gps.longitude))
         } else {
-            transient.value = transient.value.copy(statusBannerMessage = "Waiting for GPS fix")
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Waiting for GPS fix", FeedbackTone.WARNING)
+            )
         }
     }
 
@@ -1213,13 +1396,16 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
 
         if (candidates.isEmpty()) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
             transient.value = transient.value.copy(
-                statusBannerMessage = "No visible fiber within 50m snap radius"
+                statusFeedback = feedback("No visible fiber within 50m snap radius", FeedbackTone.WARNING),
+                visualBurst = nextBurst(FeedbackTone.ERROR)
             )
             return
         }
 
         if (candidates.size > 1 && session.pointA == null) {
+            soundEffects.play(SoundCue.TAP_TICK)
             // Corridor disambiguation prompt
             transient.value = transient.value.copy(
                 repairPickSession = session.copy(
@@ -1243,6 +1429,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun applySnappedCandidateToRepairSession(candidate: CorridorCandidate, rawPoint: LatLngPoint) {
         val session = transient.value.repairPickSession ?: return
+        soundEffects.play(SoundCue.SNAP_LOCK)
         val anchor = SnapAnchor(
             routeWithDetails = candidate.routeWithDetails,
             rawPoint = rawPoint,
@@ -1259,7 +1446,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     tetherRawPoint = rawPoint,
                     tetherSnappedPoint = anchor.snappedPoint,
                     showRepairForm = true
-                )
+                ),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
             )
         } else {
             if (session.pointA == null) {
@@ -1272,7 +1460,11 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                         tetherRawPoint = rawPoint,
                         tetherSnappedPoint = anchor.snappedPoint
                     ),
-                    statusBannerMessage = "Point A locked @ ${GeoMath.formatCompactMeters(anchor.chainageMeters)} — now pick Point B"
+                    statusFeedback = feedback(
+                        "Point A locked @ ${GeoMath.formatCompactMeters(anchor.chainageMeters)} — now pick Point B",
+                        FeedbackTone.SUCCESS
+                    ),
+                    visualBurst = nextBurst(FeedbackTone.SUCCESS)
                 )
             } else {
                 transient.value = transient.value.copy(
@@ -1283,7 +1475,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                         tetherRawPoint = rawPoint,
                         tetherSnappedPoint = anchor.snappedPoint,
                         showRepairForm = true
-                    )
+                    ),
+                    visualBurst = nextBurst(FeedbackTone.SUCCESS)
                 )
             }
         }
@@ -1329,18 +1522,21 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
         viewModelScope.launch {
             repository.upsertRepair(repair)
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 mode = MapInteractionMode.IDLE,
                 repairPickSession = null,
                 otdrSession = null,
                 selectedRouteUuid = pA.routeWithDetails.route.uuid,
                 selectedRepair = repair,
-                statusBannerMessage = "Logged ${session.repairType.label}"
+                statusFeedback = feedback("Logged ${session.repairType.label}", FeedbackTone.SUCCESS),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
             )
         }
     }
 
     fun cancelRepairPick() {
+        soundEffects.play(SoundCue.UNDO_STEP)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.IDLE,
             repairPickSession = null
@@ -1359,7 +1555,10 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     ) {
         val pts = route.vertices.map { LatLngPoint(it.latitude, it.longitude) }
         if (pts.size < 2) {
-            transient.value = transient.value.copy(statusBannerMessage = "Route needs at least 2 vertices")
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Route needs at least 2 vertices", FeedbackTone.WARNING)
+            )
             return
         }
         val netOpticalMeters = (enteredDistanceMeters - launchCableOffsetMeters).coerceAtLeast(0.0)
@@ -1385,6 +1584,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             .map { it.uuid }
             .toSet()
 
+        soundEffects.play(SoundCue.SNAP_LOCK)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.OTDR_LOCATE,
             showOtdrSetupSheet = false,
@@ -1404,17 +1604,19 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 faultPoint = interpolated.point,
                 suspectRepairUuids = suspectIds
             ),
-            statusBannerMessage = if (suspectIds.isNotEmpty()) {
-                "OTDR Target locked — ${suspectIds.size} historical repair(s) within 100m!"
+            statusFeedback = if (suspectIds.isNotEmpty()) {
+                feedback("OTDR Target locked — ${suspectIds.size} historical repair(s) within 100m!", FeedbackTone.WARNING)
             } else {
-                "OTDR Target locked @ ${GeoMath.formatCompactMeters(targetPhysicalFromStart)}"
-            }
+                feedback("OTDR Target locked @ ${GeoMath.formatCompactMeters(targetPhysicalFromStart)}", FeedbackTone.SUCCESS)
+            },
+            visualBurst = nextBurst(FeedbackTone.WARNING)
         )
         issueCameraMove(interpolated.point.latitude, interpolated.point.longitude, 16.5)
     }
 
     fun logRepairAtOtdrFault() {
         val otdr = transient.value.otdrSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
         val anchor = SnapAnchor(
             routeWithDetails = otdr.route,
             rawPoint = otdr.faultPoint,
@@ -1434,6 +1636,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun exitOtdrLocate() {
+        soundEffects.play(SoundCue.UNDO_STEP)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.IDLE,
             otdrSession = null,
@@ -1524,12 +1727,14 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     out.write(json.toByteArray(Charsets.UTF_8))
                 }
             }.onSuccess {
+                soundEffects.play(SoundCue.SUCCESS_SAVE)
                 transient.value = transient.value.copy(
-                    statusBannerMessage = "Exported .wisp sync file"
+                    statusFeedback = feedback("Exported .wisp sync file", FeedbackTone.SUCCESS)
                 )
             }.onFailure { err ->
+                soundEffects.play(SoundCue.ERROR_ALERT)
                 transient.value = transient.value.copy(
-                    statusBannerMessage = "File export failed: ${err.message}"
+                    statusFeedback = feedback("File export failed: ${err.message}", FeedbackTone.ERROR)
                 )
             }
         }
@@ -1537,6 +1742,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     fun openQrScanner() {
         qrAssembler.reset()
+        soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             showQrScanner = true,
             qrScanProgress = QrScanProgress()
@@ -1553,6 +1759,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         transient.value = transient.value.copy(qrScanProgress = progress)
         val completed = progress.completedBundle
         if (completed != null) {
+            soundEffects.play(SoundCue.SNAP_LOCK)
             qrAssembler.reset()
             transient.value = transient.value.copy(showQrScanner = false)
             prepareImportPreview(completed)
@@ -1567,10 +1774,12 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             }.getOrNull()
             val bundle = json?.let { QrSyncEngine.fromJson(it) }
             if (bundle == null) {
+                soundEffects.play(SoundCue.ERROR_ALERT)
                 transient.value = transient.value.copy(
-                    statusBannerMessage = "Invalid .wisp / .json sync file"
+                    statusFeedback = feedback("Invalid .wisp / .json sync file", FeedbackTone.ERROR)
                 )
             } else {
+                soundEffects.play(SoundCue.SNAP_LOCK)
                 transient.value = transient.value.copy(showQrScanner = false)
                 prepareImportPreview(bundle)
             }
@@ -1597,6 +1806,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun cancelImportPreview() {
+        soundEffects.play(SoundCue.UNDO_STEP)
         transient.value = transient.value.copy(importPreview = null)
     }
 
@@ -1609,9 +1819,11 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     ConflictDetector.resolveConflictsAndBuildMutations(preview, tech)
                 repository.applySyncImport(routesToSave, pinsToSave, repairsToSave)
             }
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 importPreview = null,
-                statusBannerMessage = "Synced ${preview.bundle.scopeLabel} successfully"
+                statusFeedback = feedback("Synced ${preview.bundle.scopeLabel} successfully", FeedbackTone.SUCCESS),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
             )
         }
     }

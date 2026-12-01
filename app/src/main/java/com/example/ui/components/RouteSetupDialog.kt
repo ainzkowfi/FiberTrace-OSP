@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
@@ -42,6 +43,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -362,24 +365,65 @@ fun DeleteConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    val label = when (target) {
-        is DeleteConfirmTarget.Route -> "Fiber Route \"${target.label}\""
-        is DeleteConfirmTarget.Pin -> "Asset Pin \"${target.label}\""
-        is DeleteConfirmTarget.Repair -> target.label
+    val haptics = LocalHapticFeedback.current
+    val (category, label) = when (target) {
+        is DeleteConfirmTarget.Route -> "Fiber Route" to target.label
+        is DeleteConfirmTarget.Pin -> "Asset Pin" to target.label
+        is DeleteConfirmTarget.Repair -> "Repair Log" to target.label
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Delete Item?") },
+        icon = {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.size(56.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteForever,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+        },
+        title = { Text("Delete $category?") },
         text = {
-            Text(
-                "Soft-delete $label? This marks it deleted for peer QR syncs and hides it from the map."
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+                Text(
+                    text = "This removes it from the map and marks a deletion tombstone for future peer QR syncs.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         },
         confirmButton = {
             Button(
-                onClick = onConfirm,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.testTag("confirm_delete_button")
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onConfirm()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("confirm_delete_button")
             ) {
                 Text("Delete")
             }
@@ -387,7 +431,9 @@ fun DeleteConfirmDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("cancel_delete_button")
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("cancel_delete_button")
             ) {
                 Text("Cancel")
             }

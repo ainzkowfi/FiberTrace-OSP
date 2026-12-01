@@ -51,6 +51,7 @@ import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.layers.PropertyFactory.textAllowOverlap
 import org.maplibre.android.style.layers.PropertyFactory.textColor
 import org.maplibre.android.style.layers.PropertyFactory.textField
+import org.maplibre.android.style.layers.PropertyFactory.textFont
 import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
 import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
 import org.maplibre.android.style.layers.PropertyFactory.textIgnorePlacement
@@ -66,9 +67,10 @@ import kotlin.math.floor
 
 data class MapCameraCommand(
     val id: Long,
-    val latitude: Double,
-    val longitude: Double,
-    val zoom: Double? = null
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val zoom: Double? = null,
+    val zoomDelta: Double? = null
 )
 
 data class MapRenderData(
@@ -147,6 +149,7 @@ private object LayerIds {
 fun MapLibreCanvas(
     modifier: Modifier = Modifier,
     pmtilesHttpUrl: String?,
+    glyphsUrlTemplate: String?,
     styleMode: MapStyleMode,
     labelDensity: LabelDensity,
     initialLat: Double,
@@ -156,7 +159,8 @@ fun MapLibreCanvas(
     pulseProgress: Float,
     cameraCommand: MapCameraCommand?,
     onMapTap: (LatLngPoint, PointF) -> Unit,
-    onCameraCenterChanged: (LatLngPoint, Double) -> Unit
+    onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
+    onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -167,10 +171,9 @@ fun MapLibreCanvas(
 
     val latestOnMapTap by rememberUpdatedState(onMapTap)
     val latestOnCameraChanged by rememberUpdatedState(onCameraCenterChanged)
+    val latestOnCameraMoving by rememberUpdatedState(onCameraMoving)
     val latestRenderData by rememberUpdatedState(renderData)
-    val latestStyleMode by rememberUpdatedState(styleMode)
-    val latestPmtilesHttpUrl by rememberUpdatedState(pmtilesHttpUrl)
-    val latestLabelDensity by rememberUpdatedState(labelDensity)
+    val latestPulseProgress by rememberUpdatedState(pulseProgress)
 
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
@@ -181,35 +184,50 @@ fun MapLibreCanvas(
         }
         MapView(context, options).apply {
             onCreate(null)
+            addOnDidFailLoadingMapListener { errorMsg ->
+                android.util.Log.e("FiberTraceMap", "MapLibre load error: $errorMsg")
+            }
         }
     }
 
     DisposableEffect(lifecycleOwner, mapView) {
+        var destroyed = false
+        fun destroyOnce() {
+            if (!destroyed) {
+                destroyed = true
+                mapView.onDestroy()
+            }
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
-                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
+                Lifecycle.Event.ON_START -> if (!destroyed) mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> if (!destroyed) mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> if (!destroyed) mapView.onPause()
+                Lifecycle.Event.ON_STOP -> if (!destroyed) mapView.onStop()
+                Lifecycle.Event.ON_DESTROY -> destroyOnce()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onDestroy()
+            destroyOnce()
         }
     }
 
-    // Apply style when style mode, label density, or PMTiles source URL changes
-    LaunchedEffect(mapInstance, pmtilesHttpUrl, styleMode, labelDensity) {
+    // Apply style cleanly from one single LaunchedEffect whenever map, PMTiles URL, style mode, or density changes
+    LaunchedEffect(mapInstance, pmtilesHttpUrl, glyphsUrlTemplate, styleMode, labelDensity) {
         val map = mapInstance ?: return@LaunchedEffect
         styleReady = false
-        val styleJson = MapStyleBuilder.buildStyleJson(pmtilesHttpUrl, styleMode, labelDensity)
+        val styleJson = MapStyleBuilder.buildStyleJson(
+            pmtilesHttpUrl = pmtilesHttpUrl,
+            glyphsUrlTemplate = glyphsUrlTemplate,
+            styleMode = styleMode,
+            labelDensity = labelDensity
+        )
         map.setStyle(Style.Builder().fromJson(styleJson)) { style ->
             ensureOverlaySourcesAndLayers(style, styleMode)
-            pushRenderDataToStyle(style, latestRenderData, pulseProgress)
+            pushRenderDataToStyle(style, latestRenderData, latestPulseProgress)
             styleReady = true
         }
     }
@@ -221,27 +239,67 @@ fun MapLibreCanvas(
         pushRenderDataToStyle(style, renderData, pulseProgress)
     }
 
-    // Execute explicit camera move commands (center on GPS, PMTiles file bounds, OTDR fault)
+    // Execute explicit camera move commands (center on GPS, PMTiles file bounds, OTDR fault, or +/- zoom)
     LaunchedEffect(mapInstance, cameraCommand?.id) {
         val cmd = cameraCommand ?: return@LaunchedEffect
         val map = mapInstance ?: return@LaunchedEffect
-        val target = LatLng(cmd.latitude, cmd.longitude)
-        val update = if (cmd.zoom != null) {
-            CameraUpdateFactory.newLatLngZoom(target, cmd.zoom)
-        } else {
-            CameraUpdateFactory.newLatLng(target)
+        if (cmd.zoomDelta != null) {
+            val targetZoom = (map.cameraPosition.zoom + cmd.zoomDelta).coerceIn(5.0, 21.0)
+            map.animateCamera(CameraUpdateFactory.zoomTo(targetZoom), 220)
+        } else if (cmd.latitude != null && cmd.longitude != null) {
+            val target = LatLng(cmd.latitude, cmd.longitude)
+            val update = if (cmd.zoom != null) {
+                CameraUpdateFactory.newLatLngZoom(target, cmd.zoom)
+            } else {
+                CameraUpdateFactory.newLatLng(target)
+            }
+            map.animateCamera(update, 450)
         }
-        map.animateCamera(update, 450)
     }
 
     AndroidView(
         modifier = modifier,
         factory = {
+            mapView.isFocusable = true
+            mapView.isFocusableInTouchMode = true
+            mapView.setOnGenericMotionListener { _, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_SCROLL &&
+                    (event.source and android.view.InputDevice.SOURCE_CLASS_POINTER) != 0
+                ) {
+                    val map = mapInstance ?: return@setOnGenericMotionListener false
+                    var vScroll = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)
+                    if (vScroll == 0f) {
+                        vScroll = event.getAxisValue(android.view.MotionEvent.AXIS_SCROLL)
+                    }
+                    if (vScroll != 0f) {
+                        val currentZoom = map.cameraPosition.zoom
+                        val delta = (vScroll * 0.75).coerceIn(-2.0, 2.0)
+                        val targetZoom = (currentZoom + delta).coerceIn(5.0, 21.0)
+                        val clampedDelta = targetZoom - currentZoom
+                        val focus = android.graphics.Point(
+                            kotlin.math.round(event.x).toInt(),
+                            kotlin.math.round(event.y).toInt()
+                        )
+                        map.moveCamera(CameraUpdateFactory.zoomBy(clampedDelta, focus))
+                        return@setOnGenericMotionListener true
+                    }
+                }
+                false
+            }
             mapView.getMapAsync { map ->
-                mapInstance = map
-                map.uiSettings.isAttributionEnabled = false
-                map.uiSettings.isLogoEnabled = false
-                map.uiSettings.isCompassEnabled = false
+                map.uiSettings.apply {
+                    isAttributionEnabled = false
+                    isLogoEnabled = false
+                    isCompassEnabled = false
+                    isZoomGesturesEnabled = true
+                    isScrollGesturesEnabled = true
+                    isDoubleTapGesturesEnabled = true
+                    isQuickZoomGesturesEnabled = true
+                    isRotateGesturesEnabled = true
+                    isTiltGesturesEnabled = true
+                }
+                map.setMinZoomPreference(5.0)
+                map.setMaxZoomPreference(21.0)
                 map.cameraPosition = CameraPosition.Builder()
                     .target(LatLng(initialLat, initialLng))
                     .zoom(initialZoom)
@@ -253,22 +311,19 @@ fun MapLibreCanvas(
                     true
                 }
 
+                map.addOnCameraMoveListener {
+                    val pos = map.cameraPosition
+                    val target = pos.target ?: return@addOnCameraMoveListener
+                    latestOnCameraMoving(LatLngPoint(target.latitude, target.longitude), pos.zoom)
+                }
+
                 map.addOnCameraIdleListener {
                     val pos = map.cameraPosition
                     val target = pos.target ?: return@addOnCameraIdleListener
                     latestOnCameraChanged(LatLngPoint(target.latitude, target.longitude), pos.zoom)
                 }
 
-                val initialJson = MapStyleBuilder.buildStyleJson(
-                    pmtilesHttpUrl = latestPmtilesHttpUrl,
-                    styleMode = latestStyleMode,
-                    labelDensity = latestLabelDensity
-                )
-                map.setStyle(Style.Builder().fromJson(initialJson)) { style ->
-                    ensureOverlaySourcesAndLayers(style, latestStyleMode)
-                    pushRenderDataToStyle(style, latestRenderData, pulseProgress)
-                    styleReady = true
-                }
+                mapInstance = map
             }
             mapView
         }
@@ -389,6 +444,7 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         style.addLayer(
             SymbolLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT, LayerIds.SRC_CORRIDOR_BADGES).withProperties(
                 textField(Expression.get("count")),
+                textFont(arrayOf("Noto Sans Regular")),
                 textSize(11f),
                 textColor("#FFFFFF"),
                 textAllowOverlap(true),
@@ -457,6 +513,7 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         style.addLayer(
             SymbolLayer(LayerIds.LYR_PIN_LABELS, LayerIds.SRC_PINS).withProperties(
                 textField(Expression.get("label")),
+                textFont(arrayOf("Noto Sans Regular")),
                 textSize(11f),
                 textOffset(arrayOf(0f, 1.4f)),
                 textColor(labelColor),
@@ -547,6 +604,7 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         style.addLayer(
             SymbolLayer(LayerIds.LYR_OTDR_LABEL, LayerIds.SRC_OTDR_FAULT).withProperties(
                 textField("OTDR FAULT"),
+                textFont(arrayOf("Noto Sans Regular")),
                 textSize(11f),
                 textOffset(arrayOf(0f, -1.8f)),
                 textColor("#FFFFFF"),
@@ -875,10 +933,10 @@ private fun pushRenderDataToStyle(
 private fun buildLocalGridFeatures(data: MapRenderData): List<Feature> {
     val anchorLat = data.gpsTelemetry.latitude
         ?: data.routes.firstOrNull()?.vertices?.firstOrNull()?.latitude
-        ?: 14.5995
+        ?: 8.5200
     val anchorLng = data.gpsTelemetry.longitude
         ?: data.routes.firstOrNull()?.vertices?.firstOrNull()?.longitude
-        ?: 120.9842
+        ?: 125.9153
 
     val step = 0.005 // ~550m grid cells
     val baseLat = floor(anchorLat / step) * step

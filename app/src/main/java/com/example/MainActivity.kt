@@ -2,8 +2,10 @@ package com.example
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,10 +23,29 @@ import com.example.viewmodel.FiberPlantViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
         setContent {
             val viewModel: FiberPlantViewModel = viewModel()
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val isDark = state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE
+
+            LaunchedEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                )
+            }
 
             val locationPermissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
@@ -53,7 +74,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            FiberTraceTheme(darkTheme = state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE) {
+            FiberTraceTheme(darkTheme = isDark) {
                 MainMapScreen(
                     state = state,
                     onImportPmtilesUri = viewModel::importPmtilesMap,
@@ -61,10 +82,14 @@ class MainActivity : ComponentActivity() {
                     onDeleteOfflineMap = viewModel::deleteOfflineMap,
                     onSetStyleMode = viewModel::setMapStyleMode,
                     onSetLabelDensity = viewModel::setLabelDensity,
+                    onSetSoundEffectsEnabled = viewModel::setSoundEffectsEnabled,
                     onSetTechName = viewModel::setTechnicianName,
                     onCameraCenterChanged = viewModel::onCameraCenterChanged,
+                    onCameraMoving = viewModel::onCameraMoving,
                     onMapTap = viewModel::onMapTap,
                     onCenterGps = viewModel::centerOnGps,
+                    onZoomIn = { viewModel.zoomBy(1.0) },
+                    onZoomOut = { viewModel.zoomBy(-1.0) },
                     onOpenRouteSetup = viewModel::openRouteSetupDialog,
                     onDismissRouteSetup = viewModel::dismissRouteSetupDialog,
                     onStartDrawingRoute = viewModel::startDrawingRoute,

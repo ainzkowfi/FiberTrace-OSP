@@ -18,6 +18,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
@@ -34,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -43,6 +46,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.data.db.LabelDensity
@@ -61,9 +66,11 @@ fun MapSettingsSheet(
     onDeleteMap: (OfflineMapEntry) -> Unit,
     onStyleModeChange: (MapStyleMode) -> Unit,
     onLabelDensityChange: (LabelDensity) -> Unit,
+    onSoundEffectsChange: (Boolean) -> Unit,
     onSaveTechnicianName: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptics = LocalHapticFeedback.current
     var techName by remember(settings.technicianName) { mutableStateOf(settings.technicianName) }
     val canDeleteMaps = settings.offlineMaps.size > 1
 
@@ -177,7 +184,10 @@ fun MapSettingsSheet(
                                     }
                                     if (canDeleteMaps) {
                                         IconButton(
-                                            onClick = { onDeleteMap(mapEntry) },
+                                            onClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onDeleteMap(mapEntry)
+                                            },
                                             modifier = Modifier
                                                 .size(48.dp)
                                                 .testTag("delete_map_${mapEntry.id}")
@@ -241,11 +251,64 @@ fun MapSettingsSheet(
                 LabelDensity.entries.forEach { density ->
                     FilterChip(
                         selected = settings.labelDensity == density,
-                        onClick = { onLabelDensityChange(density) },
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onLabelDensityChange(density)
+                        },
                         label = { Text(density.label) },
                         modifier = Modifier
                             .weight(1f)
                             .testTag("label_density_${density.name}")
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (settings.soundEffectsEnabled) {
+                                Icons.AutoMirrored.Filled.VolumeUp
+                            } else {
+                                Icons.AutoMirrored.Filled.VolumeOff
+                            },
+                            contentDescription = null,
+                            tint = if (settings.soundEffectsEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Column {
+                            Text("Field Sound Effects", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Audio chimes for deletes, saves, snaps & dots",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.soundEffectsEnabled,
+                        onCheckedChange = { enabled ->
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSoundEffectsChange(enabled)
+                        },
+                        modifier = Modifier.testTag("sound_effects_switch")
                     )
                 }
             }

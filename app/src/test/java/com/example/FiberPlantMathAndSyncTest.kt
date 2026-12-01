@@ -95,6 +95,51 @@ class FiberPlantMathAndSyncTest {
     }
 
     @Test
+    fun corridorEnginePreservesOffsetAndUnequalNearbyRoutes() {
+        // Route A: 400m north-south segment
+        val r1 = FiberRouteEntity("r1", "Highway Trunk", "48C", "#00E5FF", 3.0, 400.0, true, 1L, "T1")
+        // Route B: 10m east of Route A (opposite side of road)
+        val r2 = FiberRouteEntity("r2", "East Distribution", "24C", "#FF6D00", 3.0, 400.0, true, 1L, "T1")
+        // Route C: 50m short span running parallel near Route A
+        val r3 = FiberRouteEntity("r3", "Short Drop", "12C", "#00E676", 3.0, 50.0, true, 1L, "T1")
+
+        val details = listOf(
+            FiberRouteWithDetails(
+                r1,
+                listOf(
+                    FiberVertexEntity("a1", "r1", 0, 8.5000, 125.9700),
+                    FiberVertexEntity("a2", "r1", 1, 8.5036, 125.9700)
+                ),
+                0
+            ),
+            FiberRouteWithDetails(
+                r2,
+                listOf(
+                    FiberVertexEntity("b1", "r2", 0, 8.5000, 125.97009), // ~10m east
+                    FiberVertexEntity("b2", "r2", 1, 8.5036, 125.97009)
+                ),
+                0
+            ),
+            FiberRouteWithDetails(
+                r3,
+                listOf(
+                    FiberVertexEntity("c1", "r3", 0, 8.5010, 125.97002),
+                    FiberVertexEntity("c2", "r3", 1, 8.50145, 125.97002)
+                ),
+                0
+            )
+        )
+
+        val result = CorridorEngine.analyzeCorridors(details)
+        assertEquals(0, result.sharedCorridors.size)
+        assertEquals(3, result.soloSegments.size)
+        val r2Seg = result.soloSegments.first { it.route.uuid == "r2" }
+        assertEquals(125.97009, r2Seg.points[0].longitude, 1e-6)
+        val r3Seg = result.soloSegments.first { it.route.uuid == "r3" }
+        assertEquals(8.50145, r3Seg.points[1].latitude, 1e-6)
+    }
+
+    @Test
     fun multiFrameQrReassemblyWorksOutOfOrder() {
         val routes = (1..10).map { i ->
             FiberRouteEntity("route-$i", "North Trunk Sector $i", "48C", "#00E5FF", 3.0, 1250.0 + i, true, 1000L + i, "TechA")

@@ -28,13 +28,13 @@ data class CorridorCandidate(
 
 object CorridorEngine {
 
-    private const val SHARED_ENDPOINT_THRESHOLD_METERS = 14.0
+    private const val SHARED_ENDPOINT_THRESHOLD_METERS = 3.5
 
     /**
      * Analyzes all visible routes to separate solo segments from shared pole corridors.
-     * Two segments are considered sharing a corridor when their endpoints match within ~14m
-     * in either direction (forward or reverse), OR when one segment lies tightly parallel along
-     * another route's segment.
+     * Two segments share a corridor ONLY when both endpoints coincide within 3.5m
+     * in either direction (forward or reverse), preventing nearby or unequal-length
+     * routes from swaying or stretching onto another line's geometry.
      */
     fun analyzeCorridors(visibleRoutes: List<FiberRouteWithDetails>): CorridorAnalysisResult {
         if (visibleRoutes.isEmpty()) {
@@ -71,24 +71,6 @@ object CorridorEngine {
             return reverse
         }
 
-        // Also treat segments whose midpoint + both endpoints project within 12m of another route's segment as shared
-        fun segmentOverlaps(s1: SegmentRef, s2: SegmentRef): Boolean {
-            if (s1.route.uuid == s2.route.uuid) return false
-            if (endpointsMatch(s1.a, s1.b, s2.a, s2.b)) return true
-            val poly2 = listOf(s2.a, s2.b)
-            val snapA = GeoMath.projectPointOntoPolyline(s1.a, poly2) ?: return false
-            val snapB = GeoMath.projectPointOntoPolyline(s1.b, poly2) ?: return false
-            val mid = LatLngPoint(
-                (s1.a.latitude + s1.b.latitude) / 2.0,
-                (s1.a.longitude + s1.b.longitude) / 2.0
-            )
-            val snapMid = GeoMath.projectPointOntoPolyline(mid, poly2) ?: return false
-            return snapA.distanceMeters <= SHARED_ENDPOINT_THRESHOLD_METERS &&
-                snapB.distanceMeters <= SHARED_ENDPOINT_THRESHOLD_METERS &&
-                snapMid.distanceMeters <= SHARED_ENDPOINT_THRESHOLD_METERS &&
-                GeoMath.haversineMeters(s1.a, s1.b) <= GeoMath.haversineMeters(s2.a, s2.b) + SHARED_ENDPOINT_THRESHOLD_METERS
-        }
-
         for (i in allSegments.indices) {
             if (consumed[i]) continue
             val base = allSegments[i]
@@ -98,7 +80,9 @@ object CorridorEngine {
             for (j in i + 1 until allSegments.size) {
                 if (consumed[j]) continue
                 val other = allSegments[j]
-                if (segmentOverlaps(base, other) || segmentOverlaps(other, base)) {
+                if (base.route.uuid != other.route.uuid &&
+                    endpointsMatch(base.a, base.b, other.a, other.b)
+                ) {
                     if (!groupRoutes.containsKey(other.route.uuid)) {
                         groupRoutes[other.route.uuid] = other.route
                     }
