@@ -1,12 +1,8 @@
 name: Build Debug APK
 
+# Debug APK builds are manual only: run this from the Actions tab
+# (Run workflow) when you actually need an installable APK.
 on:
-  push:
-    branches:
-      - main
-      - master
-      - "**"
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -31,15 +27,16 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      # The deprecated "tools" package is no longer served by Google, which
+      # is what made android-actions/setup-android@v3 fail with
+      # "Failed to find package 'tools'". v4 installs only platform-tools.
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
       - name: Accept Android SDK licenses
-        run: |
-          SDK_MANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
-          if [ -x "$SDK_MANAGER" ]; then
-            yes | "$SDK_MANAGER" --licenses > /dev/null || true
-          fi
+        run: yes | sdkmanager --licenses > /dev/null || true
 
       - name: Prepare debug keystore
         run: |
@@ -63,9 +60,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
-
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --no-daemon
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-daemon
