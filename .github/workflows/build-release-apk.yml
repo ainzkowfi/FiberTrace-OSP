@@ -137,13 +137,23 @@ jobs:
           VERSION_NAME="${VERSION_NAME:-1.0.0}"
           BUILD_TYPE="${{ steps.variant.outputs.build_type }}"
           mkdir -p build-apk-out
-          SOURCE_APK=$(find "app/build/outputs/apk/${BUILD_TYPE}" -maxdepth 2 -name "*.apk" | head -n1)
-          if [ -z "$SOURCE_APK" ]; then
+
+          EXPECTED_APK="app/build/outputs/apk/${BUILD_TYPE}/app-${BUILD_TYPE}.apk"
+          if [ -f "$EXPECTED_APK" ]; then
+            SOURCE_APK="$EXPECTED_APK"
+          else
+            SOURCE_APK=$(find "app/build/outputs/apk/${BUILD_TYPE}" -maxdepth 2 -name "*.apk" | sort | head -n1)
+          fi
+
+          if [ -z "$SOURCE_APK" ] || [ ! -f "$SOURCE_APK" ]; then
             echo "::error::No compiled .apk found in app/build/outputs/apk/${BUILD_TYPE}"
+            ls -laR app/build/outputs/ || true
             exit 1
           fi
-          APK_FILENAME="FiberTrace-OSP-v${VERSION_NAME}-${BUILD_TYPE}.apk"
+
+          APK_FILENAME="app-${BUILD_TYPE}.apk"
           cp "$SOURCE_APK" "build-apk-out/${APK_FILENAME}"
+          ls -lh "build-apk-out/${APK_FILENAME}"
 
           if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             RELEASE_TAG="${{ github.ref_name }}"
@@ -159,10 +169,15 @@ jobs:
 
       - name: Publish Raw APK to GitHub Release
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.apk.outputs.tag_name }}
+          target_commitish: ${{ github.sha }}
           name: FiberTrace-OSP ${{ steps.apk.outputs.tag_name }}
           files: build-apk-out/${{ steps.apk.outputs.apk_filename }}
+          fail_on_unmatched_files: true
+          draft: false
           prerelease: ${{ steps.variant.outputs.build_type == 'debug' }}
           make_latest: ${{ steps.variant.outputs.build_type == 'release' && 'true' || 'false' }}
           generate_release_notes: true
@@ -171,10 +186,15 @@ jobs:
         run: |
           TAG="${{ steps.apk.outputs.tag_name }}"
           FILE="${{ steps.apk.outputs.apk_filename }}"
-          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${FILE}"
+          REPO_URL="https://github.com/${{ github.repository }}"
+          DIRECT_URL="${REPO_URL}/releases/download/${TAG}/${FILE}"
+          RELEASE_URL="${REPO_URL}/releases/tag/${TAG}"
           {
-            echo "### Raw APK Ready (No ZIP)"
-            echo "- **File:** \`${FILE}\`"
+            echo "### Raw APK Ready: \`${FILE}\` (No ZIP)"
+            echo "> GitHub Actions Artifacts always wrap files in \`.zip\`, so the raw APK is published under **Releases** instead."
+            echo ""
+            echo "- **APK File:** \`${FILE}\`"
             echo "- **Release Tag:** \`${TAG}\`"
-            echo "- **Direct Download:** [${FILE}](${URL})"
+            echo "- **Direct Download (.apk):** [${FILE}](${DIRECT_URL})"
+            echo "- **Release Page:** [View ${TAG} Release](${RELEASE_URL})"
           } >> "$GITHUB_STEP_SUMMARY"
