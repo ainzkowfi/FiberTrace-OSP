@@ -1,5 +1,6 @@
 package com.example
 
+import com.ainzkowfi.fibertrace.BuildConfig
 import com.example.data.db.AssetPinEntity
 import com.example.data.db.FiberRouteEntity
 import com.example.data.db.FiberRouteWithDetails
@@ -12,8 +13,12 @@ import com.example.geo.LatLngPoint
 import com.example.sync.MultiFrameQrAssembler
 import com.example.sync.QrSyncEngine
 import com.example.sync.SyncBundle
+import com.example.sync.SyncDecodeResult
+import com.example.update.UpdateChecker
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -248,5 +253,63 @@ class FiberPlantMathAndSyncTest {
         )
         assertEquals(620.0, reverseShot.targetPhysicalMetersFromStart, 0.01)
         assertEquals(20.0, reverseShot.passedLoopMeters, 0.01)
+    }
+
+    @Test
+    fun qrSyncExportsSchemaAndAppVersionCodeAndRejectsNewerSchema() {
+        val bundle = SyncBundle(
+            exportedAt = 12345L,
+            exportedBy = "Tech1",
+            scopeLabel = "Test Scope",
+            routes = emptyList(),
+            vertices = emptyList(),
+            pins = emptyList(),
+            repairs = emptyList()
+        )
+        val json = QrSyncEngine.toJson(bundle)
+        assertTrue(json.contains("\"schemaVersion\":1"))
+        assertTrue(json.contains("\"appVersionCode\":${BuildConfig.VERSION_CODE}"))
+
+        // Incoming future schema must be caught BEFORE Moshi fails on incompatible/missing fields
+        val newerSchemaJson = """{"schemaVersion":99,"appVersionCode":25,"futureOnlyField":true}"""
+        val decoded = QrSyncEngine.decodeJsonChecked(newerSchemaJson)
+        assertTrue(decoded is SyncDecodeResult.UnsupportedSchema)
+        val unsupported = decoded as SyncDecodeResult.UnsupportedSchema
+        assertEquals(99, unsupported.incomingSchemaVersion)
+        assertEquals(QrSyncEngine.SUPPORTED_SCHEMA_VERSION, unsupported.supportedSchemaVersion)
+
+        // Multi-frame QR assembler also surfaces unsupportedSchemaVersion cleanly
+        val futureBundle = bundle.copy(schemaVersion = 3)
+        val packets = QrSyncEngine.encodeToQrPackets(futureBundle)
+        val assembler = MultiFrameQrAssembler()
+        val progress = assembler.ingestFrame(packets.frames.first())
+        assertEquals(3, progress.unsupportedSchemaVersion)
+        assertNull(progress.completedBundle)
+    }
+
+    @Test
+    fun updateCheckerComparesSemverAndParsesGitHubReleaseSafely() {
+        assertTrue(UpdateChecker.isRemoteVersionNewer("v1.1.0", "1.0.0"))
+        assertTrue(UpdateChecker.isRemoteVersionNewer("v1.0.1", "1.0.0"))
+        assertTrue(UpdateChecker.isRemoteVersionNewer("2.0.0", "1.9.9"))
+        assertFalse(UpdateChecker.isRemoteVersionNewer("v1.0.0", "1.0.0"))
+        assertFalse(UpdateChecker.isRemoteVersionNewer("v0.9.5", "1.0.0"))
+        assertFalse(UpdateChecker.isRemoteVersionNewer("1.0.0-beta", "1.0.0"))
+
+        val newerJson = """
+            {
+              "tag_name": "v1.2.0",
+              "html_url": "https://github.com/ainzkowfi/FiberTrace-OSP/releases/tag/v1.2.0",
+              "draft": false
+            }
+        """.trimIndent()
+        val update = UpdateChecker.parseLatestReleaseJson(newerJson, "1.0.0")
+        assertNotNull(update)
+        assertEquals("1.2.0", update!!.latestVersion)
+        assertEquals("https://github.com/ainzkowfi/FiberTrace-OSP/releases/tag/v1.2.0", update.releaseUrl)
+
+        val sameVersionJson = """{"tag_name": "v1.0.0", "html_url": "https://github.com/ainzkowfi/FiberTrace-OSP/releases/tag/v1.0.0"}"""
+        assertNull(UpdateChecker.parseLatestReleaseJson(sameVersionJson, "1.0.0"))
+        assertNull(UpdateChecker.parseLatestReleaseJson("not-json-at-all", "1.0.0"))
     }
 }

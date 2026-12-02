@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -8,16 +9,23 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+  if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.inputStream().use { load(it) }
+  }
+}
+
 android {
-  namespace = "com.example"
+  namespace = "com.ainzkowfi.fibertrace"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.fibertrace.ospkx7"
+    applicationId = "com.ainzkowfi.fibertrace"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
-    versionName = "1.0"
+    versionName = "1.0.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -26,11 +34,20 @@ android {
   // and updating Android apps in AI Studio.
   signingConfigs {
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      val storeFilePath = keystoreProperties.getProperty("STORE_FILE")
+        ?: System.getenv("STORE_FILE")
+        ?: System.getenv("KEYSTORE_PATH")
+        ?: "${rootDir}/my-upload-key.jks"
+      if (storeFilePath.isNotBlank()) {
+        storeFile = file(storeFilePath)
+      }
+      storePassword = keystoreProperties.getProperty("STORE_PASSWORD")
+        ?: System.getenv("STORE_PASSWORD")
+      keyAlias = keystoreProperties.getProperty("KEY_ALIAS")
+        ?: System.getenv("KEY_ALIAS")
+        ?: "upload"
+      keyPassword = keystoreProperties.getProperty("KEY_PASSWORD")
+        ?: System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")

@@ -1,5 +1,6 @@
 package com.example.sync
 
+import com.ainzkowfi.fibertrace.BuildConfig
 import com.example.data.db.AssetPinEntity
 import com.example.data.db.FiberRouteEntity
 import com.example.data.db.FiberVertexEntity
@@ -8,7 +9,8 @@ import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class SyncBundle(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = QrSyncEngine.SUPPORTED_SCHEMA_VERSION,
+    val appVersionCode: Int = BuildConfig.VERSION_CODE,
     val exportedAt: Long,
     val exportedBy: String,
     val scopeLabel: String,

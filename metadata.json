@@ -1,5 +1,5 @@
 {
-  "name": "FiberTrace",
+  "name": "FiberTrace-OSP",
   "description": "Offline WISP fiber plant mapping, OTDR fault locator, magnetic repair logging, and peer-to-peer QR sync.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

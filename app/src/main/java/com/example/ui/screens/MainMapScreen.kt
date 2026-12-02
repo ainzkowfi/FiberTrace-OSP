@@ -84,6 +84,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -240,6 +241,7 @@ fun MainMapScreen(
     onUpdateConflictChoice: (String, com.example.sync.ConflictResolutionChoice) -> Unit,
     onCancelImportPreview: () -> Unit,
     onConfirmImport: () -> Unit,
+    onDismissUnsupportedSchema: () -> Unit = {},
     onDismissBanner: () -> Unit
 ) {
     var fabExpanded by remember { mutableStateOf(false) }
@@ -963,6 +965,7 @@ fun MainMapScreen(
     if (state.showMapSettingsSheet) {
         MapSettingsSheet(
             settings = state.settings,
+            availableUpdate = state.availableUpdate,
             onDismiss = { onSetShowMapSettings(false) },
             onPickPmtilesClick = { pmtilesPicker.launch(arrayOf("*/*")) },
             onSelectMap = onSelectOfflineMap,
@@ -1028,6 +1031,36 @@ fun MainMapScreen(
             onUpdateChoice = onUpdateConflictChoice,
             onCancel = onCancelImportPreview,
             onConfirmImport = onConfirmImport
+        )
+    }
+
+    if (state.unsupportedSchemaVersion != null) {
+        AlertDialog(
+            onDismissRequest = onDismissUnsupportedSchema,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = SignalAmber
+                )
+            },
+            title = {
+                Text("Update FiberTrace-OSP First")
+            },
+            text = {
+                Text(
+                    "The scanned sync data uses schema v${state.unsupportedSchemaVersion}, which is newer than this app supports (v${com.example.sync.QrSyncEngine.SUPPORTED_SCHEMA_VERSION}).\n\nImport was canceled so no plant records were modified. Please update FiberTrace-OSP to the latest release and scan again."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = onDismissUnsupportedSchema,
+                    modifier = Modifier.testTag("dismiss_unsupported_schema_button")
+                ) {
+                    Text("OK")
+                }
+            },
+            modifier = Modifier.testTag("unsupported_schema_dialog")
         )
     }
 }

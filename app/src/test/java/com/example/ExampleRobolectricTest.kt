@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.ainzkowfi.fibertrace.BuildConfig
+import com.ainzkowfi.fibertrace.R
 import com.example.audio.SoundCue
 import com.example.audio.SoundEffectsManager
 import com.example.data.db.DefaultAgusanDelSurMap
@@ -32,10 +34,13 @@ import java.net.URL
 class ExampleRobolectricTest {
 
     @Test
-    fun `app name matches FiberTrace`() {
+    fun `app identity matches FiberTrace-OSP and custom applicationId`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("FiberTrace", appName)
+        assertEquals("FiberTrace-OSP", appName)
+        assertEquals("com.ainzkowfi.fibertrace", BuildConfig.APPLICATION_ID)
+        assertEquals("1.0.0", BuildConfig.VERSION_NAME)
+        assertEquals(1, BuildConfig.VERSION_CODE)
     }
 
     @Test

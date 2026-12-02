@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ainzkowfi.fibertrace.BuildConfig
 import com.example.audio.SoundCue
 import com.example.audio.SoundEffectsManager
 import com.example.data.db.AppDatabase
@@ -42,6 +43,9 @@ import com.example.sync.QrPacketSet
 import com.example.sync.QrScanProgress
 import com.example.sync.QrSyncEngine
 import com.example.sync.SyncBundle
+import com.example.sync.SyncDecodeResult
+import com.example.update.AppUpdateInfo
+import com.example.update.UpdateChecker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -220,7 +224,9 @@ data class MainUiState(
     val activeQrExportBundle: SyncBundle? = null,
     val showQrScanner: Boolean = false,
     val qrScanProgress: QrScanProgress = QrScanProgress(),
+    val unsupportedSchemaVersion: Int? = null,
     val importPreview: ImportPreview? = null,
+    val availableUpdate: AppUpdateInfo? = null,
     val statusFeedback: StatusFeedback? = null,
     val visualBurst: VisualBurst? = null
 )
@@ -279,7 +285,9 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val activeQrExportBundle: SyncBundle? = null,
         val showQrScanner: Boolean = false,
         val qrScanProgress: QrScanProgress = QrScanProgress(),
+        val unsupportedSchemaVersion: Int? = null,
         val importPreview: ImportPreview? = null,
+        val availableUpdate: AppUpdateInfo? = null,
         val statusFeedback: StatusFeedback? = null,
         val visualBurst: VisualBurst? = null
     )
@@ -330,7 +338,9 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             activeQrExportBundle = t.activeQrExportBundle,
             showQrScanner = t.showQrScanner,
             qrScanProgress = t.qrScanProgress,
+            unsupportedSchemaVersion = t.unsupportedSchemaVersion,
             importPreview = t.importPreview,
+            availableUpdate = t.availableUpdate,
             statusFeedback = t.statusFeedback,
             visualBurst = t.visualBurst
         )
@@ -359,6 +369,12 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             locationTracker.telemetry.collect { gps ->
                 handleGpsDriveUpdate(gps)
+            }
+        }
+        viewModelScope.launch {
+            val update = UpdateChecker.checkForUpdate()
+            if (update != null) {
+                transient.value = transient.value.copy(availableUpdate = update)
             }
         }
     }
@@ -1816,6 +1832,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val bundle = withContext(Dispatchers.IO) {
                 SyncBundle(
+                    schemaVersion = QrSyncEngine.SUPPORTED_SCHEMA_VERSION,
+                    appVersionCode = BuildConfig.VERSION_CODE,
                     exportedAt = System.currentTimeMillis(),
                     exportedBy = uiState.value.settings.technicianName,
                     scopeLabel = "Full Fiber Plant",
@@ -1839,6 +1857,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             val pins = uiState.value.pins.filter { it.routeUuid == details.route.uuid }
             val repairs = uiState.value.repairs.filter { it.routeUuid == details.route.uuid }
             val bundle = SyncBundle(
+                schemaVersion = QrSyncEngine.SUPPORTED_SCHEMA_VERSION,
+                appVersionCode = BuildConfig.VERSION_CODE,
                 exportedAt = System.currentTimeMillis(),
                 exportedBy = uiState.value.settings.technicianName,
                 scopeLabel = details.route.name,
@@ -1860,6 +1880,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             val route = uiState.value.routes.find { it.route.uuid == repair.routeUuid }
             val bundle = SyncBundle(
+                schemaVersion = QrSyncEngine.SUPPORTED_SCHEMA_VERSION,
+                appVersionCode = BuildConfig.VERSION_CODE,
                 exportedAt = System.currentTimeMillis(),
                 exportedBy = uiState.value.settings.technicianName,
                 scopeLabel = "Repair @ ${GeoMath.formatCompactMeters(repair.startChainageMeters)}",
@@ -1923,6 +1945,15 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun onQrCodeDetected(rawValue: String) {
         val progress = qrAssembler.ingestFrame(rawValue)
         transient.value = transient.value.copy(qrScanProgress = progress)
+        if (progress.unsupportedSchemaVersion != null) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            qrAssembler.reset()
+            transient.value = transient.value.copy(
+                showQrScanner = false,
+                unsupportedSchemaVersion = progress.unsupportedSchemaVersion
+            )
+            return
+        }
         val completed = progress.completedBundle
         if (completed != null) {
             soundEffects.play(SoundCue.SNAP_LOCK)
@@ -1938,18 +1969,32 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 getApplication<Application>().contentResolver.openInputStream(uri)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
             }.getOrNull()
-            val bundle = json?.let { QrSyncEngine.fromJson(it) }
-            if (bundle == null) {
-                soundEffects.play(SoundCue.ERROR_ALERT)
-                transient.value = transient.value.copy(
-                    statusFeedback = feedback("Invalid .wisp / .json sync file", FeedbackTone.ERROR)
-                )
-            } else {
-                soundEffects.play(SoundCue.SNAP_LOCK)
-                transient.value = transient.value.copy(showQrScanner = false)
-                prepareImportPreview(bundle)
+            when (val decoded = json?.let { QrSyncEngine.decodeJsonChecked(it) }) {
+                is SyncDecodeResult.Success -> {
+                    soundEffects.play(SoundCue.SNAP_LOCK)
+                    transient.value = transient.value.copy(showQrScanner = false)
+                    prepareImportPreview(decoded.bundle)
+                }
+                is SyncDecodeResult.UnsupportedSchema -> {
+                    soundEffects.play(SoundCue.ERROR_ALERT)
+                    qrAssembler.reset()
+                    transient.value = transient.value.copy(
+                        showQrScanner = false,
+                        unsupportedSchemaVersion = decoded.incomingSchemaVersion
+                    )
+                }
+                is SyncDecodeResult.Invalid, null -> {
+                    soundEffects.play(SoundCue.ERROR_ALERT)
+                    transient.value = transient.value.copy(
+                        statusFeedback = feedback("Invalid .wisp / .json sync file", FeedbackTone.ERROR)
+                    )
+                }
             }
         }
+    }
+
+    fun dismissUnsupportedSchemaDialog() {
+        transient.value = transient.value.copy(unsupportedSchemaVersion = null)
     }
 
     private fun prepareImportPreview(bundle: SyncBundle) {

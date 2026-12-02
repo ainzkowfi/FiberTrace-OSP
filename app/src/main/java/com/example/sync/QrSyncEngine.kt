@@ -7,6 +7,7 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -21,11 +22,21 @@ data class QrPacketSet(
     val isAnimated: Boolean
 )
 
+sealed interface SyncDecodeResult {
+    data class Success(val bundle: SyncBundle) : SyncDecodeResult
+    data class UnsupportedSchema(
+        val incomingSchemaVersion: Int,
+        val supportedSchemaVersion: Int
+    ) : SyncDecodeResult
+    data class Invalid(val message: String) : SyncDecodeResult
+}
+
 data class QrScanProgress(
     val transferId: String? = null,
     val receivedCount: Int = 0,
     val totalCount: Int = 0,
     val completedBundle: SyncBundle? = null,
+    val unsupportedSchemaVersion: Int? = null,
     val errorMessage: String? = null
 ) {
     val progressFraction: Float
@@ -34,6 +45,7 @@ data class QrScanProgress(
 
 object QrSyncEngine {
 
+    const val SUPPORTED_SCHEMA_VERSION = 1
     private const val MAX_CHUNK_CHARS = 950
     private const val STATIC_THRESHOLD_CHARS = 1650
     private const val B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -43,10 +55,46 @@ object QrSyncEngine {
         .build()
 
     private val adapter = moshi.adapter(SyncBundle::class.java)
+    private val headerMapAdapter = moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
 
     fun toJson(bundle: SyncBundle): String = adapter.toJson(bundle)
 
-    fun fromJson(json: String): SyncBundle? = runCatching { adapter.fromJson(json) }.getOrNull()
+    fun fromJson(json: String): SyncBundle? = (decodeJsonChecked(json) as? SyncDecodeResult.Success)?.bundle
+
+    fun decodeJsonChecked(json: String): SyncDecodeResult {
+        val trimmed = json.trim()
+        if (!trimmed.startsWith("{")) {
+            return SyncDecodeResult.Invalid("Invalid sync JSON format")
+        }
+
+        val rawMap = runCatching { headerMapAdapter.fromJson(trimmed) }.getOrNull()
+            ?: return SyncDecodeResult.Invalid("Invalid sync JSON format")
+
+        val incomingSchema = when (val rawSchema = rawMap["schemaVersion"]) {
+            is Number -> rawSchema.toInt()
+            is String -> rawSchema.trim().toIntOrNull() ?: SUPPORTED_SCHEMA_VERSION
+            else -> SUPPORTED_SCHEMA_VERSION
+        }
+        if (incomingSchema > SUPPORTED_SCHEMA_VERSION) {
+            return SyncDecodeResult.UnsupportedSchema(
+                incomingSchemaVersion = incomingSchema,
+                supportedSchemaVersion = SUPPORTED_SCHEMA_VERSION
+            )
+        }
+
+        val bundle = runCatching { adapter.fromJson(trimmed) }.getOrNull()
+            ?: return SyncDecodeResult.Invalid("Unable to parse sync bundle")
+
+        if (bundle.schemaVersion > SUPPORTED_SCHEMA_VERSION) {
+            return SyncDecodeResult.UnsupportedSchema(
+                incomingSchemaVersion = bundle.schemaVersion,
+                supportedSchemaVersion = SUPPORTED_SCHEMA_VERSION
+            )
+        }
+        return SyncDecodeResult.Success(bundle)
+    }
 
     fun encodeToQrPackets(bundle: SyncBundle): QrPacketSet {
         val json = toJson(bundle)
@@ -102,16 +150,21 @@ object QrSyncEngine {
     }
 
     fun decodeCompressedPayload(base64Payload: String, expectedCrc: String? = null): SyncBundle? {
+        return (decodeCompressedPayloadChecked(base64Payload, expectedCrc) as? SyncDecodeResult.Success)?.bundle
+    }
+
+    fun decodeCompressedPayloadChecked(base64Payload: String, expectedCrc: String? = null): SyncDecodeResult {
         if (expectedCrc != null && !crc32Hex(base64Payload).equals(expectedCrc, ignoreCase = true)) {
-            return null
+            return SyncDecodeResult.Invalid("QR checksum verification failed")
         }
-        return runCatching {
+        val json = runCatching {
             val compressed = decodeBase64(base64Payload)
-            val json = GZIPInputStream(ByteArrayInputStream(compressed)).bufferedReader(Charsets.UTF_8).use {
+            GZIPInputStream(ByteArrayInputStream(compressed)).bufferedReader(Charsets.UTF_8).use {
                 it.readText()
             }
-            fromJson(json)
-        }.getOrNull()
+        }.getOrNull() ?: return SyncDecodeResult.Invalid("QR decompression failed")
+
+        return decodeJsonChecked(json)
     }
 
     private fun encodeBase64(data: ByteArray): String {
@@ -180,14 +233,24 @@ class MultiFrameQrAssembler {
             if (parts.size != 3) {
                 return QrScanProgress(errorMessage = "Malformed static FiberTrace QR packet")
             }
-            val bundle = QrSyncEngine.decodeCompressedPayload(parts[2], parts[1])
-                ?: return QrScanProgress(errorMessage = "QR checksum or decompression failed")
-            return QrScanProgress(
-                transferId = "STATIC",
-                receivedCount = 1,
-                totalCount = 1,
-                completedBundle = bundle
-            )
+            return when (val decoded = QrSyncEngine.decodeCompressedPayloadChecked(parts[2], parts[1])) {
+                is SyncDecodeResult.Success -> QrScanProgress(
+                    transferId = "STATIC",
+                    receivedCount = 1,
+                    totalCount = 1,
+                    completedBundle = decoded.bundle
+                )
+                is SyncDecodeResult.UnsupportedSchema -> QrScanProgress(
+                    transferId = "STATIC",
+                    receivedCount = 1,
+                    totalCount = 1,
+                    unsupportedSchemaVersion = decoded.incomingSchemaVersion,
+                    errorMessage = "Update FiberTrace-OSP to import schema v${decoded.incomingSchemaVersion}"
+                )
+                is SyncDecodeResult.Invalid -> QrScanProgress(
+                    errorMessage = "QR checksum or decompression failed"
+                )
+            }
         }
 
         if (rawValue.startsWith("FT1|")) {
@@ -215,19 +278,27 @@ class MultiFrameQrAssembler {
 
             if (chunks.size == total) {
                 val combined = (1..total).joinToString("") { chunks[it].orEmpty() }
-                val bundle = QrSyncEngine.decodeCompressedPayload(combined, crc)
-                    ?: return QrScanProgress(
+                return when (val decoded = QrSyncEngine.decodeCompressedPayloadChecked(combined, crc)) {
+                    is SyncDecodeResult.Success -> QrScanProgress(
+                        transferId = transferId,
+                        receivedCount = total,
+                        totalCount = total,
+                        completedBundle = decoded.bundle
+                    )
+                    is SyncDecodeResult.UnsupportedSchema -> QrScanProgress(
+                        transferId = transferId,
+                        receivedCount = total,
+                        totalCount = total,
+                        unsupportedSchemaVersion = decoded.incomingSchemaVersion,
+                        errorMessage = "Update FiberTrace-OSP to import schema v${decoded.incomingSchemaVersion}"
+                    )
+                    is SyncDecodeResult.Invalid -> QrScanProgress(
                         transferId = transferId,
                         receivedCount = chunks.size,
                         totalCount = total,
                         errorMessage = "Animated QR CRC verification failed; rescan"
                     )
-                return QrScanProgress(
-                    transferId = transferId,
-                    receivedCount = total,
-                    totalCount = total,
-                    completedBundle = bundle
-                )
+                }
             }
 
             return QrScanProgress(
@@ -238,21 +309,26 @@ class MultiFrameQrAssembler {
         }
 
         // Fallback: plain JSON if someone pasted/encoded raw JSON
-        val rawBundle = QrSyncEngine.fromJson(rawValue)
-        if (rawBundle != null) {
-            return QrScanProgress(
+        return when (val decoded = QrSyncEngine.decodeJsonChecked(rawValue)) {
+            is SyncDecodeResult.Success -> QrScanProgress(
                 transferId = "JSON",
                 receivedCount = 1,
                 totalCount = 1,
-                completedBundle = rawBundle
+                completedBundle = decoded.bundle
+            )
+            is SyncDecodeResult.UnsupportedSchema -> QrScanProgress(
+                transferId = "JSON",
+                receivedCount = 1,
+                totalCount = 1,
+                unsupportedSchemaVersion = decoded.incomingSchemaVersion,
+                errorMessage = "Update FiberTrace-OSP to import schema v${decoded.incomingSchemaVersion}"
+            )
+            is SyncDecodeResult.Invalid -> QrScanProgress(
+                transferId = activeTransferId,
+                receivedCount = chunks.size,
+                totalCount = expectedTotal,
+                errorMessage = "Unrecognized QR format"
             )
         }
-
-        return QrScanProgress(
-            transferId = activeTransferId,
-            receivedCount = chunks.size,
-            totalCount = expectedTotal,
-            errorMessage = "Unrecognized QR format"
-        )
     }
 }

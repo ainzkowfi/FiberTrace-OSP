@@ -153,6 +153,7 @@ class MainActivity : ComponentActivity() {
                     onUpdateConflictChoice = viewModel::updateConflictChoice,
                     onCancelImportPreview = viewModel::cancelImportPreview,
                     onConfirmImport = viewModel::confirmAndApplyImport,
+                    onDismissUnsupportedSchema = viewModel::dismissUnsupportedSchemaDialog,
                     onDismissBanner = viewModel::dismissBanner
                 )
             }
