@@ -7,17 +7,21 @@ import org.json.JSONObject
 
 object MapStyleBuilder {
 
+    private const val FADE_DURATION_MS = 380
+
     /**
      * Generates a complete offline MapLibre Style JSON supporting BOTH Protomaps v4 basemaps
      * (earth, landcover, landuse, water, boundaries, roads, buildings, places, pois) and
      * OpenMapTiles schemas (landuse, water, waterway, boundary, transportation, transportation_name,
-     * building, poi, place), bound to localhost offline SDF glyphs.
+     * building, poi, place), bound to localhost offline SDF glyphs and smooth fade-in/out transitions.
      */
     fun buildStyleJson(
         pmtilesHttpUrl: String?,
         glyphsUrlTemplate: String?,
         styleMode: MapStyleMode,
-        labelDensity: LabelDensity
+        labelDensity: LabelDensity,
+        tilesUrlTemplate: String? = null,
+        sourceMetadata: PmTilesMetadata? = null
     ): String {
         val isNight = styleMode == MapStyleMode.NIGHT_OUTAGE
         val bgColor = if (isNight) "#0B111E" else "#EAEFF5"
@@ -38,18 +42,47 @@ object MapStyleBuilder {
         val textSubtleColor = if (isNight) "#CBD5E1" else "#334155"
         val haloColor = if (isNight) "#0B111E" else "#FFFFFF"
 
+        val hasVectorSource = !tilesUrlTemplate.isNullOrBlank() || !pmtilesHttpUrl.isNullOrBlank()
+
         val root = JSONObject()
         root.put("version", 8)
         root.put("name", "FiberTrace-${styleMode.name}")
+        root.put(
+            "transition",
+            JSONObject().apply {
+                put("duration", FADE_DURATION_MS)
+                put("delay", 0)
+            }
+        )
         if (!glyphsUrlTemplate.isNullOrBlank()) {
             root.put("glyphs", glyphsUrlTemplate)
         }
 
         val sources = JSONObject()
-        if (!pmtilesHttpUrl.isNullOrBlank()) {
+        if (hasVectorSource) {
             val vectorSource = JSONObject().apply {
                 put("type", "vector")
-                put("url", "pmtiles://$pmtilesHttpUrl")
+                val useDirectTiles = !tilesUrlTemplate.isNullOrBlank() &&
+                    (sourceMetadata == null || sourceMetadata.tileCompression in 1..2)
+                if (useDirectTiles) {
+                    put("tiles", JSONArray().apply { put(tilesUrlTemplate) })
+                    put("scheme", "xyz")
+                    if (sourceMetadata != null) {
+                        put("minzoom", sourceMetadata.minZoom)
+                        put("maxzoom", sourceMetadata.maxZoom)
+                        put(
+                            "bounds",
+                            JSONArray().apply {
+                                put(sourceMetadata.minLng)
+                                put(sourceMetadata.minLat)
+                                put(sourceMetadata.maxLng)
+                                put(sourceMetadata.maxLat)
+                            }
+                        )
+                    }
+                } else {
+                    put("url", "pmtiles://$pmtilesHttpUrl")
+                }
             }
             sources.put("offline_pmtiles", vectorSource)
         }
@@ -62,11 +95,14 @@ object MapStyleBuilder {
             JSONObject().apply {
                 put("id", "background")
                 put("type", "background")
-                put("paint", JSONObject().put("background-color", bgColor))
+                put("paint", JSONObject().apply {
+                    put("background-color", bgColor)
+                    put("background-color-transition", fadeTransition())
+                })
             }
         )
 
-        if (!pmtilesHttpUrl.isNullOrBlank()) {
+        if (hasVectorSource) {
             val nameExpr = JSONArray().apply {
                 put("coalesce")
                 put(JSONArray().apply { put("get"); put("name:en") })
@@ -89,6 +125,8 @@ object MapStyleBuilder {
                     put("source-layer", "earth")
                     put("paint", JSONObject().apply {
                         put("fill-color", earthColor)
+                        put("fill-opacity", 1.0)
+                        put("fill-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -103,6 +141,7 @@ object MapStyleBuilder {
                     put("paint", JSONObject().apply {
                         put("fill-color", landcoverWoodColor)
                         put("fill-opacity", if (isNight) 0.55 else 0.7)
+                        put("fill-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -125,7 +164,8 @@ object MapStyleBuilder {
                                 put(landuseColor)
                             }
                         )
-                        put("fill-opacity", if (isNight) 0.72 else 0.8)
+                        put("fill-opacity", zoomStop(8.0 to 0.35, 9.5 to if (isNight) 0.72 else 0.8))
+                        put("fill-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -145,6 +185,7 @@ object MapStyleBuilder {
                     put("paint", JSONObject().apply {
                         put("fill-color", waterColor)
                         put("fill-opacity", 0.92)
+                        put("fill-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -167,7 +208,9 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", waterColor)
-                        put("line-width", 2.2)
+                        put("line-width", zoomStop(8.0 to 1.4, 13.0 to 2.6, 17.0 to 4.2))
+                        put("line-opacity", zoomStop(8.0 to 0.55, 9.5 to 0.95))
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -185,22 +228,25 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", waterColor)
-                        put("line-width", 2.0)
+                        put("line-width", zoomStop(8.0 to 1.4, 13.0 to 2.4, 17.0 to 4.0))
+                        put("line-opacity", zoomStop(8.0 to 0.55, 9.5 to 0.95))
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
 
-            // Buildings (Protomaps `buildings` + OpenMapTiles `building`)
+            // Buildings (Protomaps `buildings` + OpenMapTiles `building`) with smooth fade-in
             layers.put(
                 JSONObject().apply {
                     put("id", "pm-buildings-fill")
                     put("type", "fill")
                     put("source", "offline_pmtiles")
                     put("source-layer", "buildings")
-                    put("minzoom", 12)
+                    put("minzoom", 11)
                     put("paint", JSONObject().apply {
                         put("fill-color", buildingColor)
-                        put("fill-opacity", 0.78)
+                        put("fill-opacity", zoomStop(11.0 to 0.0, 12.2 to 0.55, 13.4 to 0.80))
+                        put("fill-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -210,10 +256,11 @@ object MapStyleBuilder {
                     put("type", "fill")
                     put("source", "offline_pmtiles")
                     put("source-layer", "building")
-                    put("minzoom", 13)
+                    put("minzoom", 12)
                     put("paint", JSONObject().apply {
                         put("fill-color", buildingColor)
-                        put("fill-opacity", 0.78)
+                        put("fill-opacity", zoomStop(12.0 to 0.0, 13.2 to 0.78))
+                        put("fill-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -235,6 +282,8 @@ object MapStyleBuilder {
                     put("paint", JSONObject().apply {
                         put("line-color", boundaryCountyColor)
                         put("line-width", 1.2)
+                        put("line-opacity", zoomStop(8.0 to 0.35, 9.5 to 0.85, 14.5 to 0.45))
+                        put("line-opacity-transition", fadeTransition())
                         put("line-dasharray", JSONArray().apply { put(3); put(2.5) })
                     })
                 }
@@ -257,6 +306,8 @@ object MapStyleBuilder {
                     put("paint", JSONObject().apply {
                         put("line-color", boundaryRegionColor)
                         put("line-width", 2.2)
+                        put("line-opacity", zoomStop(8.0 to 0.75, 13.0 to 0.9, 16.0 to 0.5))
+                        put("line-opacity-transition", fadeTransition())
                         put("line-dasharray", JSONArray().apply { put(5); put(2.5) })
                     })
                 }
@@ -272,6 +323,8 @@ object MapStyleBuilder {
                     put("paint", JSONObject().apply {
                         put("line-color", boundaryRegionColor)
                         put("line-width", 1.8)
+                        put("line-opacity", zoomStop(8.0 to 0.65, 13.0 to 0.85, 16.0 to 0.45))
+                        put("line-opacity-transition", fadeTransition())
                         put("line-dasharray", JSONArray().apply { put(4); put(2.5) })
                     })
                 }
@@ -312,7 +365,9 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", roadMinorColor)
-                        put("line-width", zoomLineWidth(10 to 0.9, 13 to 1.8, 17 to 4.5))
+                        put("line-width", zoomStop(10.0 to 0.9, 13.0 to 1.8, 17.0 to 4.5))
+                        put("line-opacity", zoomStop(10.0 to 0.0, 11.2 to 1.0))
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -329,7 +384,9 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", roadMajorCasing)
-                        put("line-width", zoomLineWidth(9 to 2.2, 13 to 4.2, 17 to 7.5))
+                        put("line-width", zoomStop(9.0 to 2.2, 13.0 to 4.2, 17.0 to 7.5))
+                        put("line-opacity", zoomStop(8.3 to 0.25, 9.6 to 1.0))
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -346,7 +403,9 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", roadMajorColor)
-                        put("line-width", zoomLineWidth(9 to 1.2, 13 to 2.6, 17 to 5.2))
+                        put("line-width", zoomStop(9.0 to 1.2, 13.0 to 2.6, 17.0 to 5.2))
+                        put("line-opacity", zoomStop(8.3 to 0.25, 9.6 to 1.0))
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -363,7 +422,9 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", roadHighwayCasing)
-                        put("line-width", zoomLineWidth(8 to 3.4, 13 to 6.2, 17 to 10.5))
+                        put("line-width", zoomStop(8.0 to 3.4, 13.0 to 6.2, 17.0 to 10.5))
+                        put("line-opacity", 1.0)
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -380,7 +441,9 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", roadHighwayColor)
-                        put("line-width", zoomLineWidth(8 to 1.8, 13 to 3.8, 17 to 7.2))
+                        put("line-width", zoomStop(8.0 to 1.8, 13.0 to 3.8, 17.0 to 7.2))
+                        put("line-opacity", 1.0)
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -392,10 +455,12 @@ object MapStyleBuilder {
                     put("type", "line")
                     put("source", "offline_pmtiles")
                     put("source-layer", "transportation")
-                    put("minzoom", 12)
+                    put("minzoom", 11)
                     put("paint", JSONObject().apply {
                         put("line-color", roadMinorColor)
-                        put("line-width", 1.8)
+                        put("line-width", zoomStop(11.0 to 1.0, 14.0 to 2.2, 17.0 to 4.5))
+                        put("line-opacity", zoomStop(11.0 to 0.0, 12.2 to 1.0))
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -423,7 +488,9 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", roadMajorCasing)
-                        put("line-width", 5.2)
+                        put("line-width", zoomStop(8.0 to 3.2, 13.0 to 5.4, 17.0 to 9.0))
+                        put("line-opacity", 1.0)
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -440,7 +507,9 @@ object MapStyleBuilder {
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", roadMajorColor)
-                        put("line-width", 3.2)
+                        put("line-width", zoomStop(8.0 to 1.8, 13.0 to 3.4, 17.0 to 6.2))
+                        put("line-opacity", 1.0)
+                        put("line-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -458,12 +527,14 @@ object MapStyleBuilder {
                             put("text-font", defaultFont)
                             put("symbol-placement", "line")
                             put("symbol-spacing", 240)
-                            put("text-size", zoomLineWidth(10 to 10.5, 14 to 12.5))
+                            put("text-size", zoomStop(10.0 to 10.5, 14.0 to 12.5))
                         })
                         put("paint", JSONObject().apply {
                             put("text-color", textSubtleColor)
                             put("text-halo-color", haloColor)
                             put("text-halo-width", 1.8)
+                            put("text-opacity", zoomStop(10.0 to 0.0, 11.0 to 1.0))
+                            put("text-opacity-transition", fadeTransition())
                         })
                     }
                 )
@@ -485,6 +556,8 @@ object MapStyleBuilder {
                             put("text-color", textSubtleColor)
                             put("text-halo-color", haloColor)
                             put("text-halo-width", 1.8)
+                            put("text-opacity", zoomStop(10.0 to 0.0, 11.0 to 1.0))
+                            put("text-opacity-transition", fadeTransition())
                         })
                     }
                 )
@@ -505,6 +578,8 @@ object MapStyleBuilder {
                             put("text-color", if (isNight) "#7DD3FC" else "#0369A1")
                             put("text-halo-color", haloColor)
                             put("text-halo-width", 1.6)
+                            put("text-opacity", zoomStop(9.0 to 0.0, 10.0 to 1.0))
+                            put("text-opacity-transition", fadeTransition())
                         })
                     }
                 )
@@ -526,6 +601,8 @@ object MapStyleBuilder {
                             put("text-color", textSubtleColor)
                             put("text-halo-color", haloColor)
                             put("text-halo-width", 1.6)
+                            put("text-opacity", zoomStop(12.0 to 0.0, 13.0 to 1.0))
+                            put("text-opacity-transition", fadeTransition())
                         })
                     }
                 )
@@ -547,6 +624,8 @@ object MapStyleBuilder {
                             put("text-color", textSubtleColor)
                             put("text-halo-color", haloColor)
                             put("text-halo-width", 1.6)
+                            put("text-opacity", zoomStop(11.0 to 0.0, 12.0 to 1.0))
+                            put("text-opacity-transition", fadeTransition())
                         })
                     }
                 )
@@ -571,7 +650,7 @@ object MapStyleBuilder {
                         put("layout", JSONObject().apply {
                             put("text-field", nameExpr)
                             put("text-font", defaultFont)
-                            put("text-size", zoomLineWidth(11 to 10.5, 14 to 12.5))
+                            put("text-size", zoomStop(11.0 to 10.5, 14.0 to 12.5))
                             put("text-max-width", 8)
                             put("text-padding", 2)
                         })
@@ -579,6 +658,8 @@ object MapStyleBuilder {
                             put("text-color", textSubtleColor)
                             put("text-halo-color", haloColor)
                             put("text-halo-width", 2.0)
+                            put("text-opacity", zoomStop(11.0 to 0.0, 12.0 to 1.0))
+                            put("text-opacity-transition", fadeTransition())
                         })
                     }
                 )
@@ -602,7 +683,7 @@ object MapStyleBuilder {
                     put("layout", JSONObject().apply {
                         put("text-field", nameExpr)
                         put("text-font", defaultFont)
-                        put("text-size", zoomLineWidth(9 to 11.5, 13 to 13.5))
+                        put("text-size", zoomStop(9.0 to 11.5, 13.0 to 13.5))
                         put("text-max-width", 8)
                         put("text-padding", 2)
                     })
@@ -610,6 +691,8 @@ object MapStyleBuilder {
                         put("text-color", textColor)
                         put("text-halo-color", haloColor)
                         put("text-halo-width", 2.1)
+                        put("text-opacity", zoomStop(9.0 to 0.0, 10.0 to 1.0))
+                        put("text-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -631,7 +714,7 @@ object MapStyleBuilder {
                     put("layout", JSONObject().apply {
                         put("text-field", nameExpr)
                         put("text-font", defaultFont)
-                        put("text-size", zoomLineWidth(8 to 13.0, 11 to 15.5, 14 to 17.5))
+                        put("text-size", zoomStop(8.0 to 13.0, 11.0 to 15.5, 14.0 to 17.5))
                         put("text-max-width", 9)
                         put("text-padding", 4)
                     })
@@ -639,6 +722,8 @@ object MapStyleBuilder {
                         put("text-color", textColor)
                         put("text-halo-color", haloColor)
                         put("text-halo-width", 2.4)
+                        put("text-opacity", zoomStop(8.0 to 0.35, 8.8 to 1.0))
+                        put("text-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -669,6 +754,8 @@ object MapStyleBuilder {
                         put("text-color", textColor)
                         put("text-halo-color", haloColor)
                         put("text-halo-width", 2.2)
+                        put("text-opacity", zoomStop(8.0 to 0.35, 8.8 to 1.0))
+                        put("text-opacity-transition", fadeTransition())
                     })
                 }
             )
@@ -678,14 +765,19 @@ object MapStyleBuilder {
         return root.toString()
     }
 
-    private fun zoomLineWidth(vararg stops: Pair<Int, Double>): JSONArray {
+    private fun fadeTransition(): JSONObject = JSONObject().apply {
+        put("duration", FADE_DURATION_MS)
+        put("delay", 0)
+    }
+
+    private fun zoomStop(vararg stops: Pair<Double, Double>): JSONArray {
         return JSONArray().apply {
             put("interpolate")
             put(JSONArray().apply { put("linear") })
             put(JSONArray().apply { put("zoom") })
-            stops.forEach { (z, w) ->
+            stops.forEach { (z, value) ->
                 put(z)
-                put(w)
+                put(value)
             }
         }
     }

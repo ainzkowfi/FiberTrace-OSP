@@ -32,10 +32,14 @@ import com.example.data.db.UserSettings
 import com.example.location.GpsTelemetry
 import com.example.map.LocalPmTilesServer
 import com.example.map.MapStyleBuilder
+import com.example.ui.components.DrawingActionDock
 import com.example.ui.components.MapSettingsSheet
+import com.example.ui.components.TopDrawingInfoCard
 import com.example.ui.screens.IdleBottomHud
 import com.example.ui.screens.TopStatsBar
 import com.example.ui.theme.FiberTraceTheme
+import com.example.viewmodel.DrawingInputMode
+import com.example.viewmodel.DrawingSession
 import com.example.viewmodel.MainUiState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -139,10 +143,12 @@ class ExampleRobolectricTest {
             assertEquals(9_716_288L, meta.fileSizeBytes)
 
             val viewport = meta.toViewportBounds()
-            assertTrue("Expected slight offset beyond minLat so edge isn't stuck on screen side", viewport.minLat < meta.minLat)
-            assertTrue("Expected slight offset beyond maxLat so edge isn't stuck on screen side", viewport.maxLat > meta.maxLat)
-            assertTrue("Expected slight offset beyond minLng", viewport.minLng < meta.minLng)
-            assertTrue("Expected slight offset beyond maxLng", viewport.maxLng > meta.maxLng)
+            val latSpan = meta.maxLat - meta.minLat
+            val lngSpan = meta.maxLng - meta.minLng
+            assertTrue("Expected >=49% offset beyond minLat", (meta.minLat - viewport.minLat) >= latSpan * 0.49)
+            assertTrue("Expected >=49% offset beyond maxLat", (viewport.maxLat - meta.maxLat) >= latSpan * 0.49)
+            assertTrue("Expected >=49% offset beyond minLng", (meta.minLng - viewport.minLng) >= lngSpan * 0.49)
+            assertTrue("Expected >=49% offset beyond maxLng", (viewport.maxLng - meta.maxLng) >= lngSpan * 0.49)
             assertTrue("Expected regional minZoom >= 8.3", viewport.minZoom >= 8.3)
             assertTrue(viewport.contains(meta.minLat, meta.minLng))
             assertTrue(viewport.contains(meta.maxLat, meta.maxLng))
@@ -170,6 +176,26 @@ class ExampleRobolectricTest {
             assertEquals(3, bytes[7].toInt() and 0xFF)
             conn.disconnect()
 
+            val tilesTemplate = server.getTilesUrlTemplate()
+            assertNotNull(tilesTemplate)
+            val centerTileUrl = tilesTemplate!!
+                .replace("{z}", "13")
+                .replace("{x}", "6958")
+                .replace("{y}", "3898")
+            val tConn = URL(centerTileUrl).openConnection() as HttpURLConnection
+            assertEquals(200, tConn.responseCode)
+            val mvtBytes = tConn.inputStream.use { it.readBytes() }
+            assertTrue("Expected non-empty decoded MVT tile for zoomed-in z13 area", mvtBytes.isNotEmpty())
+            tConn.disconnect()
+
+            val outsideTileUrl = tilesTemplate
+                .replace("{z}", "13")
+                .replace("{x}", "100")
+                .replace("{y}", "100")
+            val oConn = URL(outsideTileUrl).openConnection() as HttpURLConnection
+            assertEquals(204, oConn.responseCode)
+            oConn.disconnect()
+
             val glyphsUrl = server.getGlyphsUrlTemplate()!!
                 .replace("{fontstack}", "Noto%20Sans%20Regular")
                 .replace("{range}", "0-255")
@@ -184,17 +210,40 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `map style builder uses valid match filters water lines and tiered place labels`() {
+    fun `map style builder uses valid match filters fade transitions and direct tiles config`() {
+        val sampleMeta = com.example.map.PmTilesMetadata(
+            minZoom = 8,
+            maxZoom = 13,
+            minLat = 7.75,
+            minLng = 125.0,
+            maxLat = 9.32,
+            maxLng = 126.45,
+            centerZoom = 9,
+            centerLat = 8.535,
+            centerLng = 125.755,
+            fileSizeBytes = 9_716_288L
+        )
         val jsonStr = MapStyleBuilder.buildStyleJson(
             pmtilesHttpUrl = "http://127.0.0.1:9999/maps/agusan.pmtiles",
             glyphsUrlTemplate = "http://127.0.0.1:9999/glyphs/{fontstack}/{range}.pbf",
             styleMode = MapStyleMode.NIGHT_OUTAGE,
-            labelDensity = LabelDensity.ALL
+            labelDensity = LabelDensity.ALL,
+            tilesUrlTemplate = "http://127.0.0.1:9999/tiles/agusan/{z}/{x}/{y}.pbf",
+            sourceMetadata = sampleMeta
         )
         val root = JSONObject(jsonStr)
         assertEquals("http://127.0.0.1:9999/glyphs/{fontstack}/{range}.pbf", root.getString("glyphs"))
+        assertTrue(root.getJSONObject("transition").getInt("duration") > 0)
+
+        val src = root.getJSONObject("sources").getJSONObject("offline_pmtiles")
+        assertEquals(8, src.getInt("minzoom"))
+        assertEquals(13, src.getInt("maxzoom"))
+        assertEquals("xyz", src.getString("scheme"))
+        assertEquals(4, src.getJSONArray("bounds").length())
+
         val layers = root.getJSONArray("layers")
-        val layerIds = (0 until layers.length()).map { layers.getJSONObject(it).getString("id") }
+        val layerList = (0 until layers.length()).map { layers.getJSONObject(it) }
+        val layerIds = layerList.map { it.getString("id") }
         assertTrue(layerIds.contains("earth-base"))
         assertTrue(layerIds.contains("landuse-base"))
         assertTrue(layerIds.contains("water-fill"))
@@ -207,10 +256,13 @@ class ExampleRobolectricTest {
         assertTrue(layerIds.contains("roads-major"))
         assertTrue(layerIds.contains("place-labels"))
 
-        val roadsMajor = (0 until layers.length())
-            .map { layers.getJSONObject(it) }
-            .first { it.getString("id") == "roads-major" }
+        val roadsMajor = layerList.first { it.getString("id") == "roads-major" }
         assertEquals("match", roadsMajor.getJSONArray("filter").getString(0))
+
+        val placeLabels = layerList.first { it.getString("id") == "pm-place-labels" }
+        val paint = placeLabels.getJSONObject("paint")
+        assertTrue(paint.has("text-opacity"))
+        assertTrue(paint.getJSONObject("text-opacity-transition").getInt("duration") > 0)
     }
 
     @Test
@@ -500,5 +552,54 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithText("2 Pins").assertIsDisplayed()
         composeRule.onNodeWithText("1 Loop").assertIsDisplayed()
         composeRule.onNodeWithText("±4m").assertIsDisplayed()
+    }
+
+    @Test
+    fun `drawing mode separates trunk info to top and 3-tier actions to bottom`() {
+        var droppedCrosshair = false
+        var saved = false
+        val session = DrawingSession(
+            name = "Trunk North",
+            coreCount = "24C",
+            colorHex = "#00E5FF",
+            slackPercent = 3.0,
+            inputMode = DrawingInputMode.MANUAL,
+            vertices = listOf(
+                com.example.geo.LatLngPoint(8.500, 125.900),
+                com.example.geo.LatLngPoint(8.502, 125.900)
+            )
+        )
+
+        composeRule.setContent {
+            FiberTraceTheme(darkTheme = true) {
+                androidx.compose.foundation.layout.Column {
+                    TopDrawingInfoCard(session = session)
+                    DrawingActionDock(
+                        session = session,
+                        onSwitchMode = {},
+                        onTogglePause = {},
+                        onDropCrosshair = { droppedCrosshair = true },
+                        onDropGps = {},
+                        onUndo = {},
+                        onRedo = {},
+                        onCancel = {},
+                        onSave = { saved = true }
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("top_drawing_info_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Trunk North (24C)").assertIsDisplayed()
+        composeRule.onNodeWithText("2 dots").assertIsDisplayed()
+        composeRule.onNodeWithText("PHYSICAL MAP").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("drawing_bottom_hud").assertIsDisplayed()
+        composeRule.onNodeWithTag("drop_dot_crosshair_button").performClick()
+        composeRule.onNodeWithTag("save_drawing_button").performClick()
+        composeRule.onNodeWithTag("drawing_undo_button").assertIsDisplayed()
+
+        assertTrue(droppedCrosshair)
+        assertTrue(saved)
     }
 }

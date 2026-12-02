@@ -140,32 +140,42 @@ import com.example.ui.components.ColorSwatchDot
 import com.example.ui.components.ConflictReviewDialog
 import com.example.ui.components.CorridorRepairPickDialog
 import com.example.ui.components.DeleteConfirmDialog
+import com.example.ui.components.DrawingActionDock
+import com.example.ui.components.EditPinActionDock
 import com.example.ui.components.EditPinMetadataDialog
+import com.example.ui.components.EditRouteActionDock
 import com.example.ui.components.MapSettingsSheet
+import com.example.ui.components.OtdrActionDock
 import com.example.ui.components.OtdrSetupSheet
+import com.example.ui.components.PinInspectionActionDock
 import com.example.ui.components.PlantManagerSheet
 import com.example.ui.components.QrExportDialog
 import com.example.ui.components.QrScannerDialog
 import com.example.ui.components.RepairHistoryModal
+import com.example.ui.components.RepairInspectionActionDock
 import com.example.ui.components.RepairLogSheet
-import com.example.ui.components.RollingOdometerText
+import com.example.ui.components.RepairPickActionDock
+import com.example.ui.components.RouteInspectionActionDock
 import com.example.ui.components.RouteSetupDialog
-import com.example.ui.components.formatTimestamp
-import com.example.ui.components.tactilePressScale
+import com.example.ui.components.TopDrawingInfoCard
+import com.example.ui.components.TopEditPinInfoCard
+import com.example.ui.components.TopEditRouteInfoCard
+import com.example.ui.components.TopOtdrInfoCard
+import com.example.ui.components.TopPinInspectionInfoCard
+import com.example.ui.components.TopRepairInspectionInfoCard
+import com.example.ui.components.TopRepairPickInfoCard
+import com.example.ui.components.TopRouteInspectionInfoCard
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.FiberEmerald
 import com.example.ui.theme.InterFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OpticalCyan
 import com.example.ui.theme.SignalAmber
-import com.example.ui.theme.TabularMonoMedium
 import com.example.ui.theme.TabularMonoSmall
 import com.example.viewmodel.DrawingInputMode
 import com.example.viewmodel.FeedbackTone
 import com.example.viewmodel.MainUiState
 import com.example.viewmodel.MapInteractionMode
-import com.example.viewmodel.OtdrSession
-import com.example.viewmodel.RepairPickSession
 import com.example.viewmodel.StatusFeedback
 import com.example.viewmodel.VisualBurst
 import kotlinx.coroutines.delay
@@ -410,6 +420,8 @@ fun MainMapScreen(
         MapLibreCanvas(
             modifier = Modifier.fillMaxSize(),
             pmtilesHttpUrl = state.pmtilesHttpUrl,
+            tilesUrlTemplate = state.tilesUrlTemplate,
+            mapMetadata = state.activeMapMetadata,
             glyphsUrlTemplate = state.glyphsUrlTemplate,
             styleMode = state.settings.mapStyleMode,
             labelDensity = state.settings.labelDensity,
@@ -440,7 +452,22 @@ fun MainMapScreen(
             accentColor = MaterialTheme.colorScheme.primary
         )
 
-        // Tiny Top Plant Stats Pill + Notification Toast directly below
+        // TOP FLOATING AREA: Pure Read-Only Stats, Titles, Distances, Dot Counts & Notifications
+        val selectedRoute = state.routes.find { it.route.uuid == state.selectedRouteUuid }
+        val topCardKey: String = when (state.mode) {
+            MapInteractionMode.IDLE -> when {
+                state.selectedRepair != null -> "INSPECT_REPAIR_${state.selectedRepair.uuid}"
+                state.selectedPin != null -> "INSPECT_PIN_${state.selectedPin.uuid}"
+                selectedRoute != null -> "INSPECT_ROUTE_${selectedRoute.route.uuid}"
+                else -> "IDLE_STATS"
+            }
+            MapInteractionMode.DRAWING -> "DRAWING"
+            MapInteractionMode.EDIT_ROUTE -> "EDIT_ROUTE"
+            MapInteractionMode.EDIT_PIN -> "EDIT_PIN"
+            MapInteractionMode.REPAIR_PICK -> "REPAIR_PICK"
+            MapInteractionMode.OTDR_LOCATE -> "OTDR_LOCATE"
+        }
+
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -450,7 +477,40 @@ fun MainMapScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            TopStatsBar(state = state)
+            AnimatedContent(
+                targetState = topCardKey,
+                transitionSpec = {
+                    (fadeIn(tween(220)) + slideInVertically(spring(dampingRatio = 0.78f)) { -it / 3 })
+                        .togetherWith(fadeOut(tween(150)) + slideOutVertically { -it / 3 })
+                },
+                label = "top_floating_info_morph"
+            ) { _ ->
+                when (state.mode) {
+                    MapInteractionMode.IDLE -> when {
+                        state.selectedRepair != null -> {
+                            val r = state.selectedRepair
+                            val routeName = state.routes.find { it.route.uuid == r.routeUuid }?.route?.name ?: "Fiber Route"
+                            TopRepairInspectionInfoCard(repair = r, routeName = routeName)
+                        }
+                        state.selectedPin != null -> {
+                            TopPinInspectionInfoCard(pin = state.selectedPin)
+                        }
+                        selectedRoute != null -> {
+                            TopRouteInspectionInfoCard(details = selectedRoute)
+                        }
+                        else -> TopStatsBar(state = state)
+                    }
+                    MapInteractionMode.DRAWING -> state.drawingSession?.let { TopDrawingInfoCard(it) }
+                    MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let { TopEditRouteInfoCard(it) }
+                    MapInteractionMode.EDIT_PIN -> state.pinEditSession?.pin?.let { TopEditPinInfoCard(it) }
+                    MapInteractionMode.REPAIR_PICK -> if (state.repairPickSession?.showRepairForm == false) {
+                        TopRepairPickInfoCard(session = state.repairPickSession)
+                    }
+                    MapInteractionMode.OTDR_LOCATE -> state.otdrSession?.let {
+                        TopOtdrInfoCard(otdr = it, gps = state.gpsTelemetry)
+                    }
+                }
+            }
 
             AnimatedVisibility(
                 visible = state.statusFeedback != null,
@@ -467,7 +527,21 @@ fun MainMapScreen(
             }
         }
 
-        // Unified Bottom Stack: Flat Speed-Dial / Inspection Cards stacked ABOVE Bottom Bar
+        // BOTTOM FLOATING AREA: Actions Only (Primary -> Secondary -> Miscellaneous Hierarchy)
+        val bottomSlotKey: String = when (state.mode) {
+            MapInteractionMode.IDLE -> when {
+                state.selectedRepair != null -> "BOTTOM_REPAIR_ACTIONS"
+                state.selectedPin != null -> "BOTTOM_PIN_ACTIONS"
+                selectedRoute != null -> "BOTTOM_ROUTE_ACTIONS"
+                else -> "BOTTOM_IDLE"
+            }
+            MapInteractionMode.DRAWING -> "BOTTOM_DRAWING"
+            MapInteractionMode.EDIT_ROUTE -> "BOTTOM_EDIT_ROUTE"
+            MapInteractionMode.EDIT_PIN -> "BOTTOM_EDIT_PIN"
+            MapInteractionMode.REPAIR_PICK -> "BOTTOM_REPAIR_PICK"
+            MapInteractionMode.OTDR_LOCATE -> "BOTTOM_OTDR"
+        }
+
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -477,7 +551,7 @@ fun MainMapScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Layer 1a (IDLE): 4-Action Flat Speed-Dial Grid blooming above center '+' button
+            // 4-Action Flat Speed-Dial Grid blooming above center '+' button in pure IDLE
             AnimatedVisibility(
                 visible = state.mode == MapInteractionMode.IDLE &&
                     state.selectedRouteUuid == null &&
@@ -560,186 +634,127 @@ fun MainMapScreen(
                 }
             }
 
-            // Layer 1b (OTDR_LOCATE): Quick Flat GPS Recenter button above OTDR HUD
-            AnimatedVisibility(
-                visible = state.mode == MapInteractionMode.OTDR_LOCATE,
-                enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.78f)),
-                exit = fadeOut(tween(130)) + shrinkVertically()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 600.dp)
-                        .fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Start
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface,
-                        contentColor = if (state.gpsTelemetry.hasGpsFix) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        tonalElevation = 0.dp,
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onCenterGps()
-                            }
-                            .testTag("center_gps_button")
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.MyLocation,
-                                contentDescription = "Center on offline GPS",
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "GPS",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = InterFamily,
-                                    fontSize = 9.sp,
-                                    lineHeight = 10.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Layer 2 (Upper Slot above bottom bar): Selected Route / Pin / Repair Inspection Card
-            AnimatedVisibility(
-                visible = state.mode == MapInteractionMode.IDLE &&
-                    (state.selectedRouteUuid != null || state.selectedPin != null || state.selectedRepair != null),
-                enter = slideInVertically(spring(dampingRatio = 0.75f)) { it / 2 } + fadeIn(),
-                exit = slideOutVertically { it / 2 } + fadeOut()
-            ) {
-                val selectedRoute = state.routes.find { it.route.uuid == state.selectedRouteUuid }
-                when {
-                    state.selectedRepair != null -> {
-                        val r = state.selectedRepair
-                        val routeName = state.routes.find { it.route.uuid == r.routeUuid }?.route?.name ?: "Fiber Route"
-                        RepairInspectionCard(
-                            repair = r,
-                            routeName = routeName,
-                            onClose = onDismissSelection,
-                            onToggleVisibility = { onToggleRepairVisibility(r.uuid, r.isVisible) },
-                            onShareQr = { onExportRepairQr(r) },
-                            onDelete = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onRequestDeleteRepair(r)
-                            }
-                        )
-                    }
-                    state.selectedPin != null -> {
-                        val pin = state.selectedPin
-                        PinInspectionCard(
-                            pin = pin,
-                            onClose = onDismissSelection,
-                            onToggleVisibility = { onTogglePinVisibility(pin.uuid, pin.isVisible) },
-                            onEdit = { onStartEditPin(pin) },
-                            onDelete = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onRequestDeletePin(pin)
-                            }
-                        )
-                    }
-                    selectedRoute != null -> {
-                        RouteInspectionCard(
-                            details = selectedRoute,
-                            onClose = onDismissSelection,
-                            onToggleVisibility = { onToggleRouteVisibility(selectedRoute.route.uuid, selectedRoute.route.isVisible) },
-                            onEdit = { onOpenEditRouteDetails(selectedRoute) },
-                            onDelete = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onRequestDeleteRoute(selectedRoute.route)
-                            },
-                            onOpenHistory = { onOpenRepairHistory(selectedRoute.route.uuid) },
-                            onLaunchOtdr = { onSetShowOtdrSetup(true) },
-                            onShareQr = { onExportRouteQr(selectedRoute) }
-                        )
-                    }
-                }
-            }
-
-            // Layer 3 (Bottom Anchor Slot): Mode-Adaptive Mobile-Friendly Bottom HUD
+            // Bottom Action Anchor Slot
             AnimatedContent(
-                targetState = state.mode,
+                targetState = bottomSlotKey,
                 transitionSpec = {
                     (fadeIn(tween(220)) + slideInVertically(spring(dampingRatio = 0.78f)) { it / 3 })
                         .togetherWith(fadeOut(tween(150)) + slideOutVertically { it / 3 })
                 },
                 label = "bottom_hud_morph"
-            ) { mode ->
-                when (mode) {
-                    MapInteractionMode.IDLE -> IdleBottomHud(
-                        state = state,
-                        fabExpanded = fabExpanded,
-                        onToggleFab = { fabExpanded = !fabExpanded },
-                        onSetFabExpanded = { expanded -> fabExpanded = expanded },
-                        onCenterGps = {
-                            fabExpanded = false
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onCenterGps()
-                        },
-                        onToggleStyle = {
-                            fabExpanded = false
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val next = if (state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE) {
-                                MapStyleMode.DAY_GLARE
-                            } else {
-                                MapStyleMode.NIGHT_OUTAGE
-                            }
-                            onSetStyleMode(next)
-                        },
-                        onOpenManager = {
-                            fabExpanded = false
-                            onSetShowPlantManager(true)
-                        },
-                        onOpenSettings = {
-                            fabExpanded = false
-                            onSetShowMapSettings(true)
+            ) { _ ->
+                when (state.mode) {
+                    MapInteractionMode.IDLE -> when {
+                        state.selectedRepair != null -> {
+                            val r = state.selectedRepair
+                            RepairInspectionActionDock(
+                                repair = r,
+                                onClose = onDismissSelection,
+                                onToggleVisibility = { onToggleRepairVisibility(r.uuid, r.isVisible) },
+                                onShareQr = { onExportRepairQr(r) },
+                                onDelete = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onRequestDeleteRepair(r)
+                                }
+                            )
                         }
-                    )
-                    MapInteractionMode.DRAWING -> DrawingBottomHud(
-                        state = state,
-                        onSwitchMode = onSwitchDrawingMode,
-                        onTogglePause = onToggleGpsPause,
-                        onDropCrosshair = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onDropDotCrosshair()
-                        },
-                        onDropGps = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onDropDotGps()
-                        },
-                        onUndo = onUndoDot,
-                        onRedo = onRedoDot,
-                        onCancel = onCancelDrawing,
-                        onSave = onSaveDrawing
-                    )
-                    MapInteractionMode.EDIT_ROUTE -> EditRouteBottomHud(
-                        state = state,
-                        onMoveHere = onMoveEditVertexToCrosshair,
-                        onDeleteDot = onDeleteEditVertex,
-                        onFlipOrigin = onFlipEditOrigin,
-                        onCancel = onCancelEditRoute,
-                        onSave = onSaveEditRoute
-                    )
-                    MapInteractionMode.EDIT_PIN -> EditPinBottomHud(
-                        state = state,
-                        onMoveHere = onMoveEditPinToCrosshair,
-                        onEditDetails = { showEditPinMetadataDialog = true },
-                        onCancel = onCancelEditPin
-                    )
+                        state.selectedPin != null -> {
+                            val pin = state.selectedPin
+                            PinInspectionActionDock(
+                                pin = pin,
+                                onClose = onDismissSelection,
+                                onToggleVisibility = { onTogglePinVisibility(pin.uuid, pin.isVisible) },
+                                onEdit = { onStartEditPin(pin) },
+                                onDelete = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onRequestDeletePin(pin)
+                                }
+                            )
+                        }
+                        selectedRoute != null -> {
+                            RouteInspectionActionDock(
+                                details = selectedRoute,
+                                onClose = onDismissSelection,
+                                onToggleVisibility = { onToggleRouteVisibility(selectedRoute.route.uuid, selectedRoute.route.isVisible) },
+                                onEdit = { onOpenEditRouteDetails(selectedRoute) },
+                                onDelete = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onRequestDeleteRoute(selectedRoute.route)
+                                },
+                                onOpenHistory = { onOpenRepairHistory(selectedRoute.route.uuid) },
+                                onLaunchOtdr = { onSetShowOtdrSetup(true) },
+                                onShareQr = { onExportRouteQr(selectedRoute) }
+                            )
+                        }
+                        else -> IdleBottomHud(
+                            state = state,
+                            fabExpanded = fabExpanded,
+                            onToggleFab = { fabExpanded = !fabExpanded },
+                            onSetFabExpanded = { expanded -> fabExpanded = expanded },
+                            onCenterGps = {
+                                fabExpanded = false
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCenterGps()
+                            },
+                            onToggleStyle = {
+                                fabExpanded = false
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val next = if (state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE) {
+                                    MapStyleMode.DAY_GLARE
+                                } else {
+                                    MapStyleMode.NIGHT_OUTAGE
+                                }
+                                onSetStyleMode(next)
+                            },
+                            onOpenManager = {
+                                fabExpanded = false
+                                onSetShowPlantManager(true)
+                            },
+                            onOpenSettings = {
+                                fabExpanded = false
+                                onSetShowMapSettings(true)
+                            }
+                        )
+                    }
+                    MapInteractionMode.DRAWING -> state.drawingSession?.let { session ->
+                        DrawingActionDock(
+                            session = session,
+                            onSwitchMode = onSwitchDrawingMode,
+                            onTogglePause = onToggleGpsPause,
+                            onDropCrosshair = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDropDotCrosshair()
+                            },
+                            onDropGps = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDropDotGps()
+                            },
+                            onUndo = onUndoDot,
+                            onRedo = onRedoDot,
+                            onCancel = onCancelDrawing,
+                            onSave = onSaveDrawing
+                        )
+                    }
+                    MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let { edit ->
+                        EditRouteActionDock(
+                            edit = edit,
+                            onMoveHere = onMoveEditVertexToCrosshair,
+                            onDeleteDot = onDeleteEditVertex,
+                            onFlipOrigin = onFlipEditOrigin,
+                            onCancel = onCancelEditRoute,
+                            onSave = onSaveEditRoute
+                        )
+                    }
+                    MapInteractionMode.EDIT_PIN -> if (state.pinEditSession != null) {
+                        EditPinActionDock(
+                            onMoveHere = onMoveEditPinToCrosshair,
+                            onEditDetails = { showEditPinMetadataDialog = true },
+                            onCancel = onCancelEditPin
+                        )
+                    }
                     MapInteractionMode.REPAIR_PICK -> {
                         if (state.repairPickSession?.showRepairForm == false) {
-                            RepairPickBottomHud(
+                            RepairPickActionDock(
                                 session = state.repairPickSession,
                                 onChangeType = onSetRepairPickType,
                                 onSnapCrosshair = {
@@ -754,12 +769,16 @@ fun MainMapScreen(
                             )
                         }
                     }
-                    MapInteractionMode.OTDR_LOCATE -> OtdrDriveBottomHud(
-                        otdr = state.otdrSession,
-                        gps = state.gpsTelemetry,
-                        onLogRepairAtFault = onLogRepairAtOtdrFault,
-                        onExit = onExitOtdr
-                    )
+                    MapInteractionMode.OTDR_LOCATE -> if (state.otdrSession != null) {
+                        OtdrActionDock(
+                            onCenterGps = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onCenterGps()
+                            },
+                            onLogRepairAtFault = onLogRepairAtOtdrFault,
+                            onExit = onExitOtdr
+                        )
+                    }
                 }
             }
         }
@@ -776,16 +795,16 @@ fun MainMapScreen(
                 val estHeightPx = with(density) { (76 + bubble.candidates.size * 64).dp.toPx() }
                 val rawX = bubble.screenPoint.x - bubbleWidthPx / 2f
                 val rawY = bubble.screenPoint.y - estHeightPx - with(density) { 20.dp.toPx() }
-                val minTopPx = with(density) { 88.dp.toPx() }
+                val minTopPx = with(density) { 104.dp.toPx() }
                 val bottomClearanceDp = if (
                     state.selectedRouteUuid != null ||
                     state.selectedPin != null ||
                     state.selectedRepair != null ||
                     fabExpanded
                 ) {
-                    292.dp
+                    250.dp
                 } else {
-                    200.dp
+                    180.dp
                 }
                 val maxTopPx = (boxHeightPx - estHeightPx - with(density) { bottomClearanceDp.toPx() })
                     .coerceAtLeast(minTopPx)
@@ -1628,564 +1647,6 @@ private fun BottomBarIconItem(
 }
 
 @Composable
-private fun DrawingBottomHud(
-    state: MainUiState,
-    onSwitchMode: (DrawingInputMode) -> Unit,
-    onTogglePause: () -> Unit,
-    onDropCrosshair: () -> Unit,
-    onDropGps: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onCancel: () -> Unit,
-    onSave: () -> Unit
-) {
-    val session = state.drawingSession ?: return
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 8.dp,
-        shadowElevation = 10.dp,
-        modifier = Modifier
-            .widthIn(max = 600.dp)
-            .fillMaxWidth()
-            .testTag("drawing_bottom_hud")
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ColorSwatchDot(session.colorHex, size = 14.dp)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "${session.name} (${session.coreCount})",
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = "${session.vertices.size} dots",
-                    style = TabularMonoSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                IconButton(
-                    onClick = onUndo,
-                    enabled = session.vertices.isNotEmpty(),
-                    modifier = Modifier.size(48.dp).testTag("drawing_undo_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo last dot")
-                }
-                IconButton(
-                    onClick = onRedo,
-                    enabled = session.redoStack.isNotEmpty(),
-                    modifier = Modifier.size(48.dp).testTag("drawing_redo_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo dot")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("PHYSICAL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    RollingOdometerText(
-                        text = GeoMath.formatCompactMeters(session.physicalMeters),
-                        style = TabularMonoMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("OPTICAL (+${session.slackPercent}%)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    RollingOdometerText(
-                        text = GeoMath.formatCompactMeters(session.opticalMeters),
-                        style = TabularMonoMedium,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                FilterChip(
-                    selected = session.inputMode == DrawingInputMode.MANUAL,
-                    onClick = { onSwitchMode(DrawingInputMode.MANUAL) },
-                    leadingIcon = { Icon(Icons.Default.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Manual") }
-                )
-                FilterChip(
-                    selected = session.inputMode == DrawingInputMode.GPS_DRIVE,
-                    onClick = { onSwitchMode(DrawingInputMode.GPS_DRIVE) },
-                    leadingIcon = { Icon(Icons.Default.DirectionsCar, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Drive") }
-                )
-                if (session.inputMode == DrawingInputMode.GPS_DRIVE) {
-                    IconButton(onClick = onTogglePause, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            if (session.gpsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                            contentDescription = "Pause/Resume GPS Drive"
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (session.inputMode == DrawingInputMode.MANUAL) {
-                    val dropInteraction = remember { MutableInteractionSource() }
-                    Button(
-                        onClick = onDropCrosshair,
-                        interactionSource = dropInteraction,
-                        modifier = Modifier
-                            .weight(1.45f)
-                            .height(52.dp)
-                            .tactilePressScale(dropInteraction)
-                            .testTag("drop_dot_crosshair_button")
-                    ) {
-                        Icon(Icons.Default.AddLocationAlt, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Drop Dot @ Crosshair", maxLines = 1)
-                    }
-                    OutlinedButton(
-                        onClick = onDropGps,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier
-                            .weight(0.75f)
-                            .height(52.dp)
-                            .testTag("drop_dot_gps_button")
-                    ) {
-                        Icon(Icons.Default.GpsFixed, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("GPS")
-                    }
-                } else {
-                    Button(
-                        onClick = onDropGps,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .testTag("force_gps_dot_button")
-                    ) {
-                        Icon(Icons.Default.GpsFixed, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Force Drop GPS Dot")
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("cancel_drawing_button")
-                ) { Text("Discard") }
-                Button(
-                    onClick = onSave,
-                    modifier = Modifier.weight(1.35f).height(48.dp).testTag("save_drawing_button")
-                ) {
-                    Icon(Icons.Default.Check, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save Route")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditRouteBottomHud(
-    state: MainUiState,
-    onMoveHere: () -> Unit,
-    onDeleteDot: () -> Unit,
-    onFlipOrigin: () -> Unit,
-    onCancel: () -> Unit,
-    onSave: () -> Unit
-) {
-    val edit = state.routeEditSession ?: return
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 8.dp,
-        shadowElevation = 10.dp,
-        modifier = Modifier
-            .widthIn(max = 600.dp)
-            .fillMaxWidth()
-            .testTag("edit_route_bottom_hud")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    ColorSwatchDot(edit.route.colorHex, size = 14.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Column {
-                        Text(
-                            text = "Editing Dots: ${edit.route.name}",
-                            style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = if (edit.selectedVertexIndex != null) {
-                                "Dot #${edit.selectedVertexIndex + 1} selected — tap map or Move Here"
-                            } else {
-                                "${edit.vertices.size} dots — tap one of your dots to move"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    GeoMath.formatCompactMeters(edit.physicalMeters),
-                    style = TabularMonoMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onMoveHere,
-                    enabled = edit.selectedVertexIndex != null,
-                    modifier = Modifier.weight(1f).height(48.dp)
-                ) { Text("Move Here") }
-                OutlinedButton(
-                    onClick = onDeleteDot,
-                    enabled = edit.selectedVertexIndex != null,
-                    modifier = Modifier.weight(0.9f).height(48.dp)
-                ) { Text("Del Dot") }
-                OutlinedButton(
-                    onClick = onFlipOrigin,
-                    modifier = Modifier.weight(0.9f).height(48.dp).testTag("flip_origin_button")
-                ) {
-                    Icon(Icons.Default.SwapHoriz, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("0m")
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).height(50.dp)) {
-                    Text("Cancel")
-                }
-                Button(
-                    onClick = onSave,
-                    modifier = Modifier.weight(1.3f).height(50.dp).testTag("save_edit_route_button")
-                ) { Text("Save Dots") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditPinBottomHud(
-    state: MainUiState,
-    onMoveHere: () -> Unit,
-    onEditDetails: () -> Unit,
-    onCancel: () -> Unit
-) {
-    val pin = state.pinEditSession?.pin ?: return
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 8.dp,
-        shadowElevation = 10.dp,
-        modifier = Modifier
-            .widthIn(max = 600.dp)
-            .fillMaxWidth()
-            .testTag("edit_pin_bottom_hud")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Column {
-                Text("Editing Pin: ${pin.label} (${pin.assetType})", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Pan map crosshair to reposition, or edit label/loop details",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(onClick = onCancel, modifier = Modifier.weight(0.9f).height(48.dp)) {
-                    Text("Cancel")
-                }
-                OutlinedButton(onClick = onMoveHere, modifier = Modifier.weight(1f).height(48.dp)) {
-                    Text("Move Here")
-                }
-                Button(onClick = onEditDetails, modifier = Modifier.weight(1.1f).height(48.dp)) {
-                    Text("Save / Info")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RepairPickBottomHud(
-    session: RepairPickSession?,
-    onChangeType: (RepairType) -> Unit,
-    onSnapCrosshair: () -> Unit,
-    onSnapGps: () -> Unit,
-    onCancel: () -> Unit
-) {
-    val currentType = session?.repairType ?: RepairType.POINT_SPLICE
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 8.dp,
-        shadowElevation = 10.dp,
-        modifier = Modifier
-            .widthIn(max = 600.dp)
-            .fillMaxWidth()
-            .testTag("repair_pick_bottom_hud")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Magnetic Snap Repair (50m)", style = MaterialTheme.typography.titleMedium)
-                IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Cancel repair")
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = currentType == RepairType.POINT_SPLICE,
-                    onClick = { onChangeType(RepairType.POINT_SPLICE) },
-                    label = { Text("Point Splice") },
-                    modifier = Modifier.weight(1f)
-                )
-                FilterChip(
-                    selected = currentType == RepairType.REPLACED_SPAN,
-                    onClick = { onChangeType(RepairType.REPLACED_SPAN) },
-                    label = { Text("Replaced Span A->B") },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                val snapInteraction = remember { MutableInteractionSource() }
-                Button(
-                    onClick = onSnapCrosshair,
-                    interactionSource = snapInteraction,
-                    modifier = Modifier
-                        .weight(1.35f)
-                        .height(54.dp)
-                        .tactilePressScale(snapInteraction)
-                        .testTag("snap_repair_crosshair_button")
-                ) {
-                    Icon(Icons.Default.AddLocationAlt, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    val label = if (session?.repairType == RepairType.REPLACED_SPAN &&
-                        session.pointA != null
-                    ) {
-                        "Snap Point B"
-                    } else {
-                        "Snap Crosshair"
-                    }
-                    Text(label)
-                }
-                OutlinedButton(
-                    onClick = onSnapGps,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                    modifier = Modifier
-                        .weight(0.9f)
-                        .height(54.dp)
-                        .testTag("snap_repair_gps_button")
-                ) {
-                    Icon(Icons.Default.GpsFixed, contentDescription = null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Snap GPS")
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun OtdrDriveBottomHud(
-    otdr: OtdrSession?,
-    gps: com.example.location.GpsTelemetry,
-    onLogRepairAtFault: () -> Unit,
-    onExit: () -> Unit
-) {
-    if (otdr == null) return
-    val pts = otdr.route.vertices.map { LatLngPoint(it.latitude, it.longitude) }
-    val snap = if (gps.latitude != null && gps.longitude != null) {
-        GeoMath.projectPointOntoPolyline(LatLngPoint(gps.latitude, gps.longitude), pts)
-    } else null
-
-    val offRoute = snap != null && snap.distanceMeters > 60.0
-    val currentChainage = snap?.chainageMeters
-    val deltaMeters = currentChainage?.let { abs(otdr.targetPhysicalMetersFromStart - it) }
-    val countdownText = when {
-        currentChainage == null -> "TARGET @ ${GeoMath.formatCompactMeters(otdr.targetPhysicalMetersFromStart)}"
-        deltaMeters != null && deltaMeters <= 12.0 -> "0 m STOP HERE"
-        currentChainage < otdr.targetPhysicalMetersFromStart -> "${GeoMath.formatCompactMeters(deltaMeters ?: 0.0)} AHEAD"
-        else -> "${GeoMath.formatCompactMeters(deltaMeters ?: 0.0)} PAST"
-    }
-
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 8.dp,
-        shadowElevation = 10.dp,
-        modifier = Modifier
-            .widthIn(max = 600.dp)
-            .fillMaxWidth()
-            .border(1.5.dp, AlertCrimson, RoundedCornerShape(22.dp))
-            .testTag("otdr_drive_bottom_hud")
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    ColorSwatchDot(otdr.route.route.colorHex, size = 14.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        "OTDR Locate • ${otdr.route.route.name}",
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                IconButton(onClick = onExit, modifier = Modifier.size(48.dp).testTag("exit_otdr_button")) {
-                    Icon(Icons.Default.Close, contentDescription = "Exit OTDR mode")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("CURRENT MARK", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    RollingOdometerText(
-                        text = currentChainage?.let { "Current: ${GeoMath.formatCompactMeters(it)}" } ?: "No GPS Fix",
-                        style = TabularMonoMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("FAULT COUNTDOWN", style = MaterialTheme.typography.labelSmall, color = AlertCrimson)
-                    RollingOdometerText(
-                        text = countdownText,
-                        style = TabularMonoMedium,
-                        color = if (deltaMeters != null && deltaMeters <= 12.0) FiberEmerald else AlertCrimson
-                    )
-                }
-            }
-
-            if (offRoute && snap != null) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = AlertCrimson.copy(alpha = 0.18f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = AlertCrimson)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "OFF ROUTE (${GeoMath.formatCompactMeters(snap.distanceMeters)} from corridor)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = AlertCrimson
-                        )
-                    }
-                }
-            }
-
-            if (otdr.insideLoopLabel != null) {
-                Text(
-                    "Fault inside Loop ${otdr.insideLoopLabel} (+${GeoMath.formatCompactMeters(otdr.offsetInsideLoopMeters)} into coil)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF9D4EDD)
-                )
-            } else if (otdr.passedLoopMeters > 0.0) {
-                Text(
-                    "Loop coils compensated: +${GeoMath.formatCompactMeters(otdr.passedLoopMeters)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-
-            if (otdr.suspectRepairUuids.isNotEmpty()) {
-                Text(
-                    "${otdr.suspectRepairUuids.size} historical repair(s) within 100m highlighted in amber",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SignalAmber
-                )
-            }
-
-            Button(
-                onClick = onLogRepairAtFault,
-                colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("log_repair_at_fault_button")
-            ) {
-                Icon(Icons.Default.Build, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Log Repair at Fault")
-            }
-        }
-    }
-}
-
-@Composable
 private fun FlatSpeedDialTile(
     label: String,
     icon: ImageVector,
@@ -2266,206 +1727,6 @@ private fun FlatSpeedDialTile(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-        }
-    }
-}
-
-@Composable
-private fun RouteInspectionCard(
-    details: FiberRouteWithDetails,
-    onClose: () -> Unit,
-    onToggleVisibility: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onLaunchOtdr: () -> Unit,
-    onShareQr: () -> Unit
-) {
-    val r = details.route
-    val opticalMeters = GeoMath.physicalToOpticalMeters(r.totalPhysicalMeters, r.slackPercent) + details.totalLoopMeters
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp,
-        shadowElevation = 8.dp,
-        modifier = Modifier
-            .widthIn(max = 580.dp)
-            .fillMaxWidth()
-            .testTag("route_inspection_card")
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ColorSwatchDot(r.colorHex, size = 18.dp)
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("${r.name} (${r.coreCount})", style = MaterialTheme.typography.titleMedium)
-                    val loopTag = if (details.totalLoopMeters > 0.0) {
-                        " (incl. +${GeoMath.formatCompactMeters(details.totalLoopMeters)} loops)"
-                    } else ""
-                    Text(
-                        "Map: ${GeoMath.formatCompactMeters(r.totalPhysicalMeters)} • Line: ${GeoMath.formatCompactMeters(opticalMeters)}$loopTag",
-                        style = TabularMonoSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.size(48.dp).testTag("close_inspection_button")
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Restore all fibers")
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                OutlinedButton(
-                    onClick = onOpenHistory,
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("route_repair_history_button")
-                ) {
-                    Icon(Icons.Default.History, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("${details.repairCount} Repairs")
-                }
-                Button(
-                    onClick = onLaunchOtdr,
-                    colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
-                    modifier = Modifier.weight(1f).height(48.dp).testTag("inspect_otdr_button")
-                ) {
-                    Icon(Icons.Default.Timeline, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("OTDR")
-                }
-                IconButton(onClick = onToggleVisibility, modifier = Modifier.size(48.dp)) {
-                    Icon(
-                        if (r.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                        contentDescription = "Toggle visibility"
-                    )
-                }
-                IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit route")
-                }
-                IconButton(onClick = onShareQr, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.QrCode2, contentDescription = "Share route QR")
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Delete, contentDescription = "Delete route", tint = MaterialTheme.colorScheme.error)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PinInspectionCard(
-    pin: AssetPinEntity,
-    onClose: () -> Unit,
-    onToggleVisibility: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp,
-        modifier = Modifier
-            .widthIn(max = 580.dp)
-            .fillMaxWidth()
-            .testTag("pin_inspection_card")
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                val typeEnum = com.example.data.db.AssetType.entries.find { it.name == pin.assetType }
-                val typeLabel = typeEnum?.shortCode ?: pin.assetType
-                Text("$typeLabel: ${pin.label}", style = MaterialTheme.typography.titleMedium)
-                val loopPart = if (pin.loopMeters > 0.0) {
-                    "Loop: +${GeoMath.formatCompactMeters(pin.loopMeters)} • "
-                } else ""
-                Text(
-                    "$loopPart@ ${GeoMath.formatCompactMeters(pin.chainageMeters)} • ${pin.notes.ifBlank { "No notes" }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(onClick = onToggleVisibility, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    if (pin.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                    contentDescription = "Toggle pin visibility"
-                )
-            }
-            IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.Edit, contentDescription = "Edit pin")
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete pin", tint = MaterialTheme.colorScheme.error)
-            }
-            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Close")
-            }
-        }
-    }
-}
-
-@Composable
-private fun RepairInspectionCard(
-    repair: RepairLogEntity,
-    routeName: String,
-    onClose: () -> Unit,
-    onToggleVisibility: () -> Unit,
-    onShareQr: () -> Unit,
-    onDelete: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 8.dp,
-        modifier = Modifier
-            .widthIn(max = 580.dp)
-            .fillMaxWidth()
-            .testTag("repair_inspection_card")
-    ) {
-        Row(
-            modifier = Modifier.padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("$routeName Repair", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "${repair.cause} • ${repair.hardwareUsed} (${repair.otdrLossDb} dB)",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    "@ ${GeoMath.formatCompactMeters(repair.startChainageMeters)} • ${formatTimestamp(repair.repairedAt)}",
-                    style = TabularMonoSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
-            IconButton(onClick = onShareQr, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.QrCode2, contentDescription = "Share repair QR")
-            }
-            IconButton(onClick = onToggleVisibility, modifier = Modifier.size(48.dp)) {
-                Icon(
-                    if (repair.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                    contentDescription = "Toggle repair visibility"
-                )
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.Delete, contentDescription = "Delete repair", tint = MaterialTheme.colorScheme.error)
-            }
-            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Close")
-            }
         }
     }
 }

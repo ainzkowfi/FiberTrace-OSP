@@ -17,6 +17,7 @@ import io.ktor.server.cio.CIOApplicationEngine
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.response.header
+import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
@@ -24,12 +25,14 @@ import io.ktor.server.routing.head
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -58,16 +61,18 @@ data class PmTilesMetadata(
     val centerZoom: Int,
     val centerLat: Double,
     val centerLng: Double,
-    val fileSizeBytes: Long
+    val fileSizeBytes: Long,
+    val tileCompression: Int = 2,
+    val tileType: Int = 1
 ) {
     fun contains(lat: Double, lng: Double): Boolean =
         lat in (minLat - 0.15)..(maxLat + 0.15) && lng in (minLng - 0.15)..(maxLng + 0.15)
 
-    fun toViewportBounds(offsetFraction: Double = 0.045): MapViewportBounds {
+    fun toViewportBounds(offsetFraction: Double = 0.50): MapViewportBounds {
         val latSpan = (maxLat - minLat).coerceAtLeast(0.05)
         val lngSpan = (maxLng - minLng).coerceAtLeast(0.05)
-        val latOffset = (latSpan * offsetFraction).coerceIn(0.015, 0.075)
-        val lngOffset = (lngSpan * offsetFraction).coerceIn(0.015, 0.075)
+        val latOffset = (latSpan * offsetFraction).coerceAtLeast(0.05)
+        val lngOffset = (lngSpan * offsetFraction).coerceAtLeast(0.05)
         val isRegionalExtract = latSpan < 3.5 && lngSpan < 3.5
         val effectiveMinZoom = max(minZoom.toDouble(), if (isRegionalExtract) 8.3 else 5.0)
         return MapViewportBounds(
@@ -78,6 +83,201 @@ data class PmTilesMetadata(
             minZoom = effectiveMinZoom,
             maxZoom = max(20.0, maxZoom.toDouble())
         )
+    }
+}
+
+private data class PmTilesHeader(
+    val rootOffset: Long,
+    val rootLength: Int,
+    val leafOffset: Long,
+    val leafLength: Int,
+    val tileDataOffset: Long,
+    val internalCompression: Int,
+    val tileCompression: Int,
+    val tileType: Int,
+    val metadata: PmTilesMetadata
+)
+
+private data class PmTilesDirEntry(
+    val tileId: Long,
+    val offset: Long,
+    val length: Int,
+    val runLength: Int
+)
+
+private class PmTilesArchiveIndex(
+    val header: PmTilesHeader,
+    private val rootEntries: List<PmTilesDirEntry>,
+    private val source: PmTilesBackingSource,
+    private val readRangeFn: (PmTilesBackingSource, Long, Int) -> ByteArray
+) {
+    private val leafCache = ConcurrentHashMap<Long, List<PmTilesDirEntry>>()
+
+    fun readTileBytes(z: Int, x: Int, y: Int): ByteArray? {
+        if (z < 0 || z > 22) return null
+        val n = 1 shl z
+        if (x < 0 || x >= n || y < 0 || y >= n) return null
+        val targetId = zxyToTileId(z, x, y)
+        val entry = findTileEntry(rootEntries, targetId, depth = 0) ?: return null
+        if (entry.length <= 0) return null
+        val raw = readRangeFn(source, header.tileDataOffset + entry.offset, entry.length)
+        if (raw.isEmpty()) return null
+        return when (header.tileCompression) {
+            1 -> raw
+            2 -> gunzip(raw)
+            else -> raw
+        }
+    }
+
+    private fun findTileEntry(
+        entries: List<PmTilesDirEntry>,
+        targetId: Long,
+        depth: Int
+    ): PmTilesDirEntry? {
+        if (entries.isEmpty() || depth > 4) return null
+        var lo = 0
+        var hi = entries.size - 1
+        var matchIdx = -1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val midId = entries[mid].tileId
+            if (midId <= targetId) {
+                matchIdx = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        if (matchIdx < 0) return null
+        val entry = entries[matchIdx]
+        return if (entry.runLength == 0) {
+            val leafOffsetAbs = header.leafOffset + entry.offset
+            val leafEntries = leafCache.getOrPut(leafOffsetAbs) {
+                val compressed = readRangeFn(source, leafOffsetAbs, entry.length)
+                val rawDir = if (header.internalCompression == 2) gunzip(compressed) else compressed
+                parseDirectory(rawDir)
+            }
+            findTileEntry(leafEntries, targetId, depth + 1)
+        } else if (targetId < entry.tileId + entry.runLength.toLong()) {
+            entry
+        } else {
+            null
+        }
+    }
+
+    companion object {
+        fun buildOrNull(
+            header: PmTilesHeader,
+            source: PmTilesBackingSource,
+            readRangeFn: (PmTilesBackingSource, Long, Int) -> ByteArray
+        ): PmTilesArchiveIndex? {
+            if (header.rootLength <= 0) return null
+            if (header.internalCompression !in 1..2) return null
+            if (header.tileCompression !in 1..2) return null
+            return runCatching {
+                val rootRaw = readRangeFn(source, header.rootOffset, header.rootLength)
+                val rootBytes = if (header.internalCompression == 2) gunzip(rootRaw) else rootRaw
+                val rootEntries = parseDirectory(rootBytes)
+                PmTilesArchiveIndex(header, rootEntries, source, readRangeFn)
+            }.getOrNull()
+        }
+
+        private fun parseDirectory(bytes: ByteArray): List<PmTilesDirEntry> {
+            if (bytes.isEmpty()) return emptyList()
+            val reader = VarintReader(bytes)
+            val count = reader.nextVarint().toInt().coerceAtLeast(0)
+            if (count == 0) return emptyList()
+
+            val tileIds = LongArray(count)
+            var lastId = 0L
+            for (i in 0 until count) {
+                lastId += reader.nextVarint()
+                tileIds[i] = lastId
+            }
+
+            val runLengths = IntArray(count)
+            for (i in 0 until count) {
+                runLengths[i] = reader.nextVarint().toInt()
+            }
+
+            val lengths = IntArray(count)
+            for (i in 0 until count) {
+                lengths[i] = reader.nextVarint().toInt()
+            }
+
+            val entries = ArrayList<PmTilesDirEntry>(count)
+            var prevOffset = 0L
+            for (i in 0 until count) {
+                val rawOff = reader.nextVarint()
+                val offset = if (rawOff == 0L && i > 0) {
+                    prevOffset + lengths[i - 1].toLong()
+                } else {
+                    rawOff - 1L
+                }
+                prevOffset = offset
+                entries.add(
+                    PmTilesDirEntry(
+                        tileId = tileIds[i],
+                        offset = offset,
+                        length = lengths[i],
+                        runLength = runLengths[i]
+                    )
+                )
+            }
+            return entries
+        }
+
+        fun zxyToTileId(z: Int, x: Int, y: Int): Long {
+            if (z == 0) return 0L
+            var baseId = 0L
+            for (level in 0 until z) {
+                baseId += 1L shl (2 * level)
+            }
+            val n = 1L shl z
+            var tx = x.toLong()
+            var ty = y.toLong()
+            var d = 0L
+            var s = n ushr 1
+            while (s > 0L) {
+                val rx = if ((tx and s) > 0L) 1L else 0L
+                val ry = if ((ty and s) > 0L) 1L else 0L
+                d += s * s * ((3L * rx) xor ry)
+                if (ry == 0L) {
+                    if (rx == 1L) {
+                        tx = (n - 1L) - tx
+                        ty = (n - 1L) - ty
+                    }
+                    val tmp = tx
+                    tx = ty
+                    ty = tmp
+                }
+                s = s ushr 1
+            }
+            return baseId + d
+        }
+
+        private fun gunzip(bytes: ByteArray): ByteArray {
+            if (bytes.isEmpty()) return bytes
+            GZIPInputStream(ByteArrayInputStream(bytes)).use { gz ->
+                return gz.readBytes()
+            }
+        }
+    }
+
+    private class VarintReader(private val buf: ByteArray) {
+        private var pos = 0
+
+        fun nextVarint(): Long {
+            var value = 0L
+            var shift = 0
+            while (pos < buf.size) {
+                val b = buf[pos++].toInt() and 0xFF
+                value = value or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) return value
+                shift += 7
+            }
+            return value
+        }
     }
 }
 
@@ -95,10 +295,12 @@ private sealed interface PmTilesBackingSource {
 
 /**
  * Embedded lightweight Ktor CIO localhost server handling:
- * 1) HTTP Range byte requests (`206 Partial Content`) for both bundled `.pmtiles` assets
- *    (Agusan del Sur default) and user-imported `.pmtiles` files via SAF.
- * 2) 100% offline Mapbox/MapLibre SDF vector font glyph PBFs (`/glyphs/{fontstack}/{range}.pbf`)
- *    rasterized on-device using Android Canvas so map labels render offline without internet.
+ * 1) Direct O(log N) MVT vector tile serving (`/tiles/{token}/{z}/{x}/{y}.pbf`) from PMTiles v3
+ *    so MapLibre has explicit `minzoom`/`maxzoom`/`bounds` and zero partial HTTP Range stalls
+ *    when zooming deep.
+ * 2) HTTP Range byte requests (`206 Partial Content`) on `/maps/{token}` for PMTiles v3 fallback
+ *    or archives using alternative tile compression.
+ * 3) 100% offline Mapbox/MapLibre SDF vector font glyph PBFs (`/glyphs/{fontstack}/{range}.pbf`).
  */
 class LocalPmTilesServer(private val context: Context) {
 
@@ -106,15 +308,23 @@ class LocalPmTilesServer(private val context: Context) {
     @Volatile
     private var currentSource: PmTilesBackingSource? = null
     @Volatile
+    private var currentIndex: PmTilesArchiveIndex? = null
+    @Volatile
     private var currentPort: Int = 0
     @Volatile
     private var currentPathToken: String = "map.pmtiles"
 
     private val glyphCache = ConcurrentHashMap<String, ByteArray>()
+    private val safReadLock = Any()
 
     fun getActivePmtilesUrl(): String? =
         if (currentSource != null && currentPort > 0) {
             "http://127.0.0.1:$currentPort/maps/$currentPathToken"
+        } else null
+
+    fun getTilesUrlTemplate(): String? =
+        if (currentIndex != null && currentPort > 0) {
+            "http://127.0.0.1:$currentPort/tiles/$currentPathToken/{z}/{x}/{y}.pbf"
         } else null
 
     fun getGlyphsUrlTemplate(): String? =
@@ -127,14 +337,14 @@ class LocalPmTilesServer(private val context: Context) {
             ?: throw IllegalStateException("Unable to open PMTiles file descriptor")
         ParcelFileDescriptor.AutoCloseInputStream(pfd).use { stream ->
             stream.channel.use { channel ->
-                parseHeaderFromBytes(readPrefix(channel), channel.size())
+                parseHeaderObject(readPrefix(channel), channel.size()).metadata
             }
         }
     }
 
     suspend fun startWithAsset(assetName: String, routeToken: String): PmTilesMetadata = withContext(Dispatchers.IO) {
         val assetBytes = context.assets.open(assetName).use { it.readBytes() }
-        val meta = parseHeaderFromBytes(assetBytes, assetBytes.size.toLong())
+        val header = parseHeaderObject(assetBytes, assetBytes.size.toLong())
         val source = if (assetBytes.size <= 16 * 1024 * 1024) {
             PmTilesBackingSource.InMemoryBytes(assetBytes)
         } else {
@@ -145,22 +355,32 @@ class LocalPmTilesServer(private val context: Context) {
             }
             PmTilesBackingSource.LocalFile(cached, cached.length())
         }
-        ensureServerStarted(source, routeToken)
-        meta
+        val index = PmTilesArchiveIndex.buildOrNull(header, source, ::readRange)
+        ensureServerStarted(source, index, routeToken)
+        header.metadata
     }
 
     suspend fun startWithUri(uri: Uri, routeToken: String): PmTilesMetadata = withContext(Dispatchers.IO) {
-        val meta = inspectUri(uri)
-        val source = PmTilesBackingSource.SafUri(uri, meta.fileSizeBytes)
-        ensureServerStarted(source, routeToken)
-        meta
+        val pfd = context.contentResolver.openFileDescriptor(uri, "r")
+            ?: throw IllegalStateException("Unable to open PMTiles file descriptor")
+        val header = ParcelFileDescriptor.AutoCloseInputStream(pfd).use { stream ->
+            stream.channel.use { channel ->
+                parseHeaderObject(readPrefix(channel), channel.size())
+            }
+        }
+        val source = PmTilesBackingSource.SafUri(uri, header.metadata.fileSizeBytes)
+        val index = PmTilesArchiveIndex.buildOrNull(header, source, ::readRange)
+        ensureServerStarted(source, index, routeToken)
+        header.metadata
     }
 
     private suspend fun ensureServerStarted(
         source: PmTilesBackingSource,
+        index: PmTilesArchiveIndex?,
         routeToken: String
     ) {
         currentSource = source
+        currentIndex = index
         currentPathToken = routeToken
 
         if (server != null && currentPort > 0) {
@@ -169,6 +389,33 @@ class LocalPmTilesServer(private val context: Context) {
 
         val engine = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
             routing {
+                get("/tiles/{token}/{z}/{x}/{y}.pbf") {
+                    val activeIndex = currentIndex
+                    val reqToken = call.parameters["token"]
+                    if (activeIndex == null || reqToken != currentPathToken) {
+                        call.respond(HttpStatusCode.NoContent)
+                        return@get
+                    }
+                    val z = call.parameters["z"]?.toIntOrNull()
+                    val x = call.parameters["x"]?.toIntOrNull()
+                    val y = call.parameters["y"]?.toIntOrNull()
+                    if (z == null || x == null || y == null) {
+                        call.respond(HttpStatusCode.BadRequest)
+                        return@get
+                    }
+                    val tileBytes = activeIndex.readTileBytes(z, x, y)
+                    if (tileBytes == null || tileBytes.isEmpty()) {
+                        call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
+                        call.respond(HttpStatusCode.NoContent)
+                    } else {
+                        call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
+                        call.respondBytes(
+                            bytes = tileBytes,
+                            contentType = ContentType.Application.OctetStream,
+                            status = HttpStatusCode.OK
+                        )
+                    }
+                }
                 head("/maps/{token}") {
                     val active = currentSource
                     if (active == null) {
@@ -188,6 +435,7 @@ class LocalPmTilesServer(private val context: Context) {
                     val totalSize = active.sizeBytes
                     val rangeHeader = call.request.headers[HttpHeaders.Range]
                     call.response.header(HttpHeaders.AcceptRanges, "bytes")
+                    call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
 
                     if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
                         val spec = rangeHeader.removePrefix("bytes=").trim()
@@ -227,6 +475,7 @@ class LocalPmTilesServer(private val context: Context) {
                         loadBundledGlyphPbf(rangeStr)
                             ?: OfflineGlyphPbfGenerator.generateRangePbf(fontstack, rangeStr)
                     }
+                    call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
                     call.respondBytes(
                         bytes = pbfBytes,
                         contentType = ContentType.Application.OctetStream,
@@ -267,7 +516,7 @@ class LocalPmTilesServer(private val context: Context) {
                     buf
                 }
             }
-            is PmTilesBackingSource.SafUri -> {
+            is PmTilesBackingSource.SafUri -> synchronized(safReadLock) {
                 val pfd = context.contentResolver.openFileDescriptor(source.uri, "r") ?: return ByteArray(0)
                 ParcelFileDescriptor.AutoCloseInputStream(pfd).use { stream ->
                     stream.channel.use { channel ->
@@ -296,9 +545,10 @@ class LocalPmTilesServer(private val context: Context) {
         return buf.array().copyOf(buf.position())
     }
 
-    private fun parseHeaderFromBytes(bytes: ByteArray, totalSize: Long): PmTilesMetadata {
+    private fun parseHeaderObject(bytes: ByteArray, totalSize: Long): PmTilesHeader {
+        val fallbackMeta = PmTilesMetadata(8, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
         if (bytes.size < 127) {
-            return PmTilesMetadata(8, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
+            return PmTilesHeader(0L, 0, 0L, 0, 0L, 2, 2, 1, fallbackMeta)
         }
         val headerBuf = ByteBuffer.wrap(bytes, 0, 127).order(ByteOrder.LITTLE_ENDIAN)
         val magic = ByteArray(7)
@@ -306,9 +556,21 @@ class LocalPmTilesServer(private val context: Context) {
         val magicStr = String(magic, Charsets.US_ASCII)
         val version = headerBuf.get().toInt() and 0xFF
         if (magicStr != "PMTiles" || version != 3) {
-            return PmTilesMetadata(8, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
+            return PmTilesHeader(0L, 0, 0L, 0, 0L, 2, 2, 1, fallbackMeta)
         }
-        headerBuf.position(100)
+        val rootOffset = headerBuf.long
+        val rootLength = headerBuf.long.toInt().coerceAtLeast(0)
+        headerBuf.long // metadataOffset
+        headerBuf.long // metadataLength
+        val leafOffset = headerBuf.long
+        val leafLength = headerBuf.long.toInt().coerceAtLeast(0)
+        val tileDataOffset = headerBuf.long
+        headerBuf.long // tileDataLength
+
+        headerBuf.position(97)
+        val internalComp = headerBuf.get().toInt() and 0xFF
+        val tileComp = headerBuf.get().toInt() and 0xFF
+        val tileType = headerBuf.get().toInt() and 0xFF
         val minZoom = headerBuf.get().toInt() and 0xFF
         val maxZoom = headerBuf.get().toInt() and 0xFF
         val minLonE7 = headerBuf.int
@@ -318,7 +580,8 @@ class LocalPmTilesServer(private val context: Context) {
         val centerZoom = headerBuf.get().toInt() and 0xFF
         val centerLonE7 = headerBuf.int
         val centerLatE7 = headerBuf.int
-        return PmTilesMetadata(
+
+        val meta = PmTilesMetadata(
             minZoom = minZoom,
             maxZoom = maxZoom,
             minLat = minLatE7 / 1e7,
@@ -328,7 +591,20 @@ class LocalPmTilesServer(private val context: Context) {
             centerZoom = centerZoom.coerceIn(minZoom, maxZoom),
             centerLat = centerLatE7 / 1e7,
             centerLng = centerLonE7 / 1e7,
-            fileSizeBytes = totalSize
+            fileSizeBytes = totalSize,
+            tileCompression = tileComp,
+            tileType = tileType
+        )
+        return PmTilesHeader(
+            rootOffset = rootOffset,
+            rootLength = rootLength,
+            leafOffset = leafOffset,
+            leafLength = leafLength,
+            tileDataOffset = tileDataOffset,
+            internalCompression = internalComp,
+            tileCompression = tileComp,
+            tileType = tileType,
+            metadata = meta
         )
     }
 
@@ -337,6 +613,7 @@ class LocalPmTilesServer(private val context: Context) {
         server = null
         currentPort = 0
         currentSource = null
+        currentIndex = null
     }
 }
 

@@ -130,27 +130,51 @@ jobs:
         if: always()
         run: rm -f "${{ github.workspace }}/my-upload-key.jks"
 
-      - name: Upload Release APK artifact
-        if: steps.variant.outputs.build_type == 'release'
-        uses: actions/upload-artifact@v4
-        with:
-          name: fibertrace-osp-release-apk
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-          retention-days: 30
+      - name: Prepare raw APK file
+        id: apk
+        run: |
+          VERSION_NAME=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)"/\1/')
+          VERSION_NAME="${VERSION_NAME:-1.0.0}"
+          BUILD_TYPE="${{ steps.variant.outputs.build_type }}"
+          mkdir -p build-apk-out
+          SOURCE_APK=$(find "app/build/outputs/apk/${BUILD_TYPE}" -maxdepth 2 -name "*.apk" | head -n1)
+          if [ -z "$SOURCE_APK" ]; then
+            echo "::error::No compiled .apk found in app/build/outputs/apk/${BUILD_TYPE}"
+            exit 1
+          fi
+          APK_FILENAME="FiberTrace-OSP-v${VERSION_NAME}-${BUILD_TYPE}.apk"
+          cp "$SOURCE_APK" "build-apk-out/${APK_FILENAME}"
 
-      - name: Upload Debug APK artifact
-        if: steps.variant.outputs.build_type == 'debug'
-        uses: actions/upload-artifact@v4
-        with:
-          name: fibertrace-osp-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
-          retention-days: 30
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            RELEASE_TAG="${{ github.ref_name }}"
+          elif [ "$BUILD_TYPE" = "debug" ]; then
+            RELEASE_TAG="v${VERSION_NAME}-debug"
+          else
+            RELEASE_TAG="v${VERSION_NAME}"
+          fi
 
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') && steps.variant.outputs.build_type == 'release'
+          echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish Raw APK to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/release/*.apk
+          tag_name: ${{ steps.apk.outputs.tag_name }}
+          name: FiberTrace-OSP ${{ steps.apk.outputs.tag_name }}
+          files: build-apk-out/${{ steps.apk.outputs.apk_filename }}
+          prerelease: ${{ steps.variant.outputs.build_type == 'debug' }}
+          make_latest: ${{ steps.variant.outputs.build_type == 'release' && 'true' || 'false' }}
           generate_release_notes: true
+
+      - name: Write Direct APK Download Link to Summary
+        run: |
+          TAG="${{ steps.apk.outputs.tag_name }}"
+          FILE="${{ steps.apk.outputs.apk_filename }}"
+          URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${FILE}"
+          {
+            echo "### Raw APK Ready (No ZIP)"
+            echo "- **File:** \`${FILE}\`"
+            echo "- **Release Tag:** \`${TAG}\`"
+            echo "- **Direct Download:** [${FILE}](${URL})"
+          } >> "$GITHUB_STEP_SUMMARY"

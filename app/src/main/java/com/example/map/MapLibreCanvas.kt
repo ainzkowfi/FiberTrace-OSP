@@ -38,6 +38,7 @@ import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
+import org.maplibre.android.style.layers.TransitionOptions
 import org.maplibre.android.style.layers.PropertyFactory.circleColor
 import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
@@ -57,6 +58,7 @@ import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
 import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
 import org.maplibre.android.style.layers.PropertyFactory.textIgnorePlacement
 import org.maplibre.android.style.layers.PropertyFactory.textOffset
+import org.maplibre.android.style.layers.PropertyFactory.textOpacity
 import org.maplibre.android.style.layers.PropertyFactory.textSize
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
@@ -150,6 +152,8 @@ private object LayerIds {
 fun MapLibreCanvas(
     modifier: Modifier = Modifier,
     pmtilesHttpUrl: String?,
+    tilesUrlTemplate: String? = null,
+    mapMetadata: PmTilesMetadata? = null,
     glyphsUrlTemplate: String?,
     styleMode: MapStyleMode,
     labelDensity: LabelDensity,
@@ -185,7 +189,7 @@ fun MapLibreCanvas(
         val options = MapLibreMapOptions.createFromAttributes(context, null).apply {
             textureMode(true)
             crossSourceCollisions(false)
-            setPrefetchZoomDelta(1)
+            setPrefetchZoomDelta(2)
         }
         MapView(context, options).apply {
             onCreate(null)
@@ -220,17 +224,20 @@ fun MapLibreCanvas(
         }
     }
 
-    // Apply style cleanly when PMTiles URL, glyphs URL, theme mode, or label density changes
-    LaunchedEffect(mapInstance, pmtilesHttpUrl, glyphsUrlTemplate, styleMode, labelDensity) {
+    // Apply style cleanly when tile URLs, glyphs URL, theme mode, or label density changes
+    LaunchedEffect(mapInstance, pmtilesHttpUrl, tilesUrlTemplate, glyphsUrlTemplate, styleMode, labelDensity) {
         val map = mapInstance ?: return@LaunchedEffect
         styleReady = false
         val styleJson = MapStyleBuilder.buildStyleJson(
             pmtilesHttpUrl = pmtilesHttpUrl,
             glyphsUrlTemplate = glyphsUrlTemplate,
             styleMode = styleMode,
-            labelDensity = labelDensity
+            labelDensity = labelDensity,
+            tilesUrlTemplate = tilesUrlTemplate,
+            sourceMetadata = mapMetadata
         )
         map.setStyle(Style.Builder().fromJson(styleJson)) { style ->
+            style.transition = TransitionOptions(380L, 0L, true)
             ensureOverlaySourcesAndLayers(style, styleMode)
             pushRenderDataToStyle(style, latestRenderData)
             updatePulseLayers(style, latestPulseProgress, latestRenderData)
@@ -437,115 +444,151 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         LayerIds.SRC_GPS_PUCK
     ).forEach(::addEmptySource)
 
+    val dataFade = TransitionOptions(340L, 0L)
+
     if (style.getLayer(LayerIds.LYR_GRID) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_GRID, LayerIds.SRC_GRID).withProperties(
-                lineColor(gridColor),
-                lineWidth(1f),
-                lineOpacity(0.55f)
-            )
+            LineLayer(LayerIds.LYR_GRID, LayerIds.SRC_GRID).apply {
+                setProperties(
+                    lineColor(gridColor),
+                    lineWidth(1f),
+                    lineOpacity(0.55f)
+                )
+                lineOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_SOLO_CASING) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_SOLO_CASING, LayerIds.SRC_SOLO_CASING).withProperties(
-                lineColor(Expression.get("color")),
-                lineWidth(Expression.get("width")),
-                lineOpacity(Expression.get("opacity")),
-                lineCap(Property.LINE_CAP_ROUND),
-                lineJoin(Property.LINE_JOIN_ROUND)
-            )
+            LineLayer(LayerIds.LYR_SOLO_CASING, LayerIds.SRC_SOLO_CASING).apply {
+                setProperties(
+                    lineColor(Expression.get("color")),
+                    lineWidth(Expression.get("width")),
+                    lineOpacity(Expression.get("opacity")),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND)
+                )
+                lineOpacityTransition = dataFade
+                lineWidthTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_SOLO_LINES) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_SOLO_LINES, LayerIds.SRC_SOLO_LINES).withProperties(
-                lineColor(Expression.get("color")),
-                lineWidth(Expression.get("width")),
-                lineOpacity(Expression.get("opacity")),
-                lineCap(Property.LINE_CAP_ROUND),
-                lineJoin(Property.LINE_JOIN_ROUND)
-            )
+            LineLayer(LayerIds.LYR_SOLO_LINES, LayerIds.SRC_SOLO_LINES).apply {
+                setProperties(
+                    lineColor(Expression.get("color")),
+                    lineWidth(Expression.get("width")),
+                    lineOpacity(Expression.get("opacity")),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND)
+                )
+                lineOpacityTransition = dataFade
+                lineColorTransition = dataFade
+                lineWidthTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_CORRIDOR_CASING) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_CORRIDOR_CASING, LayerIds.SRC_CORRIDOR_CASING).withProperties(
-                lineColor(casingColor),
-                lineWidth(9f),
-                lineCap(Property.LINE_CAP_ROUND),
-                lineJoin(Property.LINE_JOIN_ROUND)
-            )
+            LineLayer(LayerIds.LYR_CORRIDOR_CASING, LayerIds.SRC_CORRIDOR_CASING).apply {
+                setProperties(
+                    lineColor(casingColor),
+                    lineWidth(9f),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND)
+                )
+                lineOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_CORRIDOR_SEGMENTS) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_CORRIDOR_SEGMENTS, LayerIds.SRC_CORRIDOR_SEGMENTS).withProperties(
-                lineColor(Expression.get("color")),
-                lineWidth(5.5f),
-                lineCap(Property.LINE_CAP_BUTT)
-            )
+            LineLayer(LayerIds.LYR_CORRIDOR_SEGMENTS, LayerIds.SRC_CORRIDOR_SEGMENTS).apply {
+                setProperties(
+                    lineColor(Expression.get("color")),
+                    lineWidth(5.5f),
+                    lineCap(Property.LINE_CAP_BUTT)
+                )
+                lineOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_CORRIDOR_JUNCTIONS) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_CORRIDOR_JUNCTIONS, LayerIds.SRC_CORRIDOR_JUNCTIONS).withProperties(
-                circleColor("#FFFFFF"),
-                circleRadius(5.5f),
-                circleStrokeColor("#0B111E"),
-                circleStrokeWidth(2.2f)
-            )
+            CircleLayer(LayerIds.LYR_CORRIDOR_JUNCTIONS, LayerIds.SRC_CORRIDOR_JUNCTIONS).apply {
+                setProperties(
+                    circleColor("#FFFFFF"),
+                    circleRadius(5.5f),
+                    circleStrokeColor("#0B111E"),
+                    circleStrokeWidth(2.2f)
+                )
+                circleOpacityTransition = dataFade
+                circleRadiusTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_CORRIDOR_BADGE_BG) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_CORRIDOR_BADGE_BG, LayerIds.SRC_CORRIDOR_BADGES).withProperties(
-                circleColor("#0B111E"),
-                circleRadius(10f),
-                circleStrokeColor("#00E5FF"),
-                circleStrokeWidth(2f)
-            )
+            CircleLayer(LayerIds.LYR_CORRIDOR_BADGE_BG, LayerIds.SRC_CORRIDOR_BADGES).apply {
+                setProperties(
+                    circleColor("#0B111E"),
+                    circleRadius(10f),
+                    circleStrokeColor("#00E5FF"),
+                    circleStrokeWidth(2f)
+                )
+                circleOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT) == null) {
         style.addLayer(
-            SymbolLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT, LayerIds.SRC_CORRIDOR_BADGES).withProperties(
-                textField(Expression.get("count")),
-                textFont(arrayOf("Noto Sans Regular")),
-                textSize(11f),
-                textColor("#FFFFFF"),
-                textAllowOverlap(true),
-                textIgnorePlacement(true)
-            )
+            SymbolLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT, LayerIds.SRC_CORRIDOR_BADGES).apply {
+                setProperties(
+                    textField(Expression.get("count")),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(11f),
+                    textColor("#FFFFFF"),
+                    textAllowOverlap(true),
+                    textIgnorePlacement(true)
+                )
+                textOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_GLOW) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_REPAIR_SPANS_GLOW, LayerIds.SRC_REPAIR_SPANS).withProperties(
-                lineColor("#FFB300"),
-                lineWidth(10f),
-                lineOpacity(0.38f),
-                lineCap(Property.LINE_CAP_ROUND)
-            )
+            LineLayer(LayerIds.LYR_REPAIR_SPANS_GLOW, LayerIds.SRC_REPAIR_SPANS).apply {
+                setProperties(
+                    lineColor("#FFB300"),
+                    lineWidth(10f),
+                    lineOpacity(0.38f),
+                    lineCap(Property.LINE_CAP_ROUND)
+                )
+                lineOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_DASH) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_REPAIR_SPANS_DASH, LayerIds.SRC_REPAIR_SPANS).withProperties(
-                lineColor("#FF3D57"),
-                lineWidth(4.5f),
-                lineDasharray(arrayOf(2.0f, 1.5f)),
-                lineCap(Property.LINE_CAP_BUTT)
-            )
+            LineLayer(LayerIds.LYR_REPAIR_SPANS_DASH, LayerIds.SRC_REPAIR_SPANS).apply {
+                setProperties(
+                    lineColor("#FF3D57"),
+                    lineWidth(4.5f),
+                    lineDasharray(arrayOf(2.0f, 1.5f)),
+                    lineCap(Property.LINE_CAP_BUTT)
+                )
+                lineOpacityTransition = dataFade
+            }
         )
     }
 
@@ -563,63 +606,82 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
 
     if (style.getLayer(LayerIds.LYR_REPAIR_POINTS) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_REPAIR_POINTS, LayerIds.SRC_REPAIR_POINTS).withProperties(
-                circleColor(Expression.get("color")),
-                circleRadius(6.5f),
-                circleStrokeColor("#FFFFFF"),
-                circleStrokeWidth(2f),
-                circleOpacity(Expression.get("opacity"))
-            )
+            CircleLayer(LayerIds.LYR_REPAIR_POINTS, LayerIds.SRC_REPAIR_POINTS).apply {
+                setProperties(
+                    circleColor(Expression.get("color")),
+                    circleRadius(6.5f),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(2f),
+                    circleOpacity(Expression.get("opacity"))
+                )
+                circleOpacityTransition = dataFade
+                circleColorTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_PIN_CIRCLES) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_PIN_CIRCLES, LayerIds.SRC_PINS).withProperties(
-                circleColor(Expression.get("color")),
-                circleRadius(7.5f),
-                circleStrokeColor("#FFFFFF"),
-                circleStrokeWidth(2f),
-                circleOpacity(Expression.get("opacity"))
-            )
+            CircleLayer(LayerIds.LYR_PIN_CIRCLES, LayerIds.SRC_PINS).apply {
+                setProperties(
+                    circleColor(Expression.get("color")),
+                    circleRadius(7.5f),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(2f),
+                    circleOpacity(Expression.get("opacity"))
+                )
+                circleOpacityTransition = dataFade
+                circleColorTransition = dataFade
+                circleRadiusTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_PIN_LABELS) == null) {
         style.addLayer(
-            SymbolLayer(LayerIds.LYR_PIN_LABELS, LayerIds.SRC_PINS).withProperties(
-                textField(Expression.get("label")),
-                textFont(arrayOf("Noto Sans Regular")),
-                textSize(11f),
-                textOffset(arrayOf(0f, 1.4f)),
-                textColor(labelColor),
-                textHaloColor(haloColor),
-                textHaloWidth(1.8f),
-                textAllowOverlap(false)
-            )
+            SymbolLayer(LayerIds.LYR_PIN_LABELS, LayerIds.SRC_PINS).apply {
+                setProperties(
+                    textField(Expression.get("label")),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(11f),
+                    textOffset(arrayOf(0f, 1.4f)),
+                    textColor(labelColor),
+                    textHaloColor(haloColor),
+                    textHaloWidth(1.8f),
+                    textOpacity(Expression.get("opacity")),
+                    textAllowOverlap(false)
+                )
+                textOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_DRAFT_LINE) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_DRAFT_LINE, LayerIds.SRC_DRAFT_LINE).withProperties(
-                lineColor(Expression.get("color")),
-                lineWidth(5f),
-                lineCap(Property.LINE_CAP_ROUND),
-                lineJoin(Property.LINE_JOIN_ROUND)
-            )
+            LineLayer(LayerIds.LYR_DRAFT_LINE, LayerIds.SRC_DRAFT_LINE).apply {
+                setProperties(
+                    lineColor(Expression.get("color")),
+                    lineWidth(5f),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND)
+                )
+                lineOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_DRAFT_MIDPOINTS) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_DRAFT_MIDPOINTS, LayerIds.SRC_DRAFT_MIDPOINTS).withProperties(
-                circleColor("#00E5FF"),
-                circleRadius(6f),
-                circleOpacity(0.85f),
-                circleStrokeColor("#FFFFFF"),
-                circleStrokeWidth(1.5f)
-            )
+            CircleLayer(LayerIds.LYR_DRAFT_MIDPOINTS, LayerIds.SRC_DRAFT_MIDPOINTS).apply {
+                setProperties(
+                    circleColor("#00E5FF"),
+                    circleRadius(6f),
+                    circleOpacity(0.85f),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(1.5f)
+                )
+                circleOpacityTransition = dataFade
+            }
         )
     }
 
@@ -635,23 +697,31 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
 
     if (style.getLayer(LayerIds.LYR_DRAFT_DOTS) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_DRAFT_DOTS, LayerIds.SRC_DRAFT_DOTS).withProperties(
-                circleColor(Expression.get("color")),
-                circleRadius(Expression.get("radius")),
-                circleStrokeColor("#FFFFFF"),
-                circleStrokeWidth(2f)
-            )
+            CircleLayer(LayerIds.LYR_DRAFT_DOTS, LayerIds.SRC_DRAFT_DOTS).apply {
+                setProperties(
+                    circleColor(Expression.get("color")),
+                    circleRadius(Expression.get("radius")),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(2f)
+                )
+                circleRadiusTransition = dataFade
+                circleOpacityTransition = dataFade
+                circleColorTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_SNAP_TETHER) == null) {
         style.addLayer(
-            LineLayer(LayerIds.LYR_SNAP_TETHER, LayerIds.SRC_SNAP_TETHER).withProperties(
-                lineColor("#00E5FF"),
-                lineWidth(3f),
-                lineDasharray(arrayOf(2.2f, 1.8f)),
-                lineCap(Property.LINE_CAP_ROUND)
-            )
+            LineLayer(LayerIds.LYR_SNAP_TETHER, LayerIds.SRC_SNAP_TETHER).apply {
+                setProperties(
+                    lineColor("#00E5FF"),
+                    lineWidth(3f),
+                    lineDasharray(arrayOf(2.2f, 1.8f)),
+                    lineCap(Property.LINE_CAP_ROUND)
+                )
+                lineOpacityTransition = dataFade
+            }
         )
     }
 
@@ -667,49 +737,61 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
 
     if (style.getLayer(LayerIds.LYR_OTDR_CORE) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_OTDR_CORE, LayerIds.SRC_OTDR_FAULT).withProperties(
-                circleColor("#FF3D57"),
-                circleRadius(9f),
-                circleStrokeColor("#FFFFFF"),
-                circleStrokeWidth(2.5f)
-            )
+            CircleLayer(LayerIds.LYR_OTDR_CORE, LayerIds.SRC_OTDR_FAULT).apply {
+                setProperties(
+                    circleColor("#FF3D57"),
+                    circleRadius(9f),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(2.5f)
+                )
+                circleOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_OTDR_LABEL) == null) {
         style.addLayer(
-            SymbolLayer(LayerIds.LYR_OTDR_LABEL, LayerIds.SRC_OTDR_FAULT).withProperties(
-                textField("OTDR FAULT"),
-                textFont(arrayOf("Noto Sans Regular")),
-                textSize(11f),
-                textOffset(arrayOf(0f, -1.8f)),
-                textColor("#FFFFFF"),
-                textHaloColor("#FF3D57"),
-                textHaloWidth(2.2f),
-                textAllowOverlap(true),
-                textIgnorePlacement(true)
-            )
+            SymbolLayer(LayerIds.LYR_OTDR_LABEL, LayerIds.SRC_OTDR_FAULT).apply {
+                setProperties(
+                    textField("OTDR FAULT"),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(11f),
+                    textOffset(arrayOf(0f, -1.8f)),
+                    textColor("#FFFFFF"),
+                    textHaloColor("#FF3D57"),
+                    textHaloWidth(2.2f),
+                    textAllowOverlap(true),
+                    textIgnorePlacement(true)
+                )
+                textOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_GPS_HALO) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_GPS_HALO, LayerIds.SRC_GPS_PUCK).withProperties(
-                circleColor("#2979FF"),
-                circleRadius(16f),
-                circleOpacity(0.25f)
-            )
+            CircleLayer(LayerIds.LYR_GPS_HALO, LayerIds.SRC_GPS_PUCK).apply {
+                setProperties(
+                    circleColor("#2979FF"),
+                    circleRadius(16f),
+                    circleOpacity(0.25f)
+                )
+                circleOpacityTransition = dataFade
+            }
         )
     }
 
     if (style.getLayer(LayerIds.LYR_GPS_DOT) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_GPS_DOT, LayerIds.SRC_GPS_PUCK).withProperties(
-                circleColor("#2979FF"),
-                circleRadius(7f),
-                circleStrokeColor("#FFFFFF"),
-                circleStrokeWidth(2.5f)
-            )
+            CircleLayer(LayerIds.LYR_GPS_DOT, LayerIds.SRC_GPS_PUCK).apply {
+                setProperties(
+                    circleColor("#2979FF"),
+                    circleRadius(7f),
+                    circleStrokeColor("#FFFFFF"),
+                    circleStrokeWidth(2.5f)
+                )
+                circleOpacityTransition = dataFade
+            }
         )
     }
 }

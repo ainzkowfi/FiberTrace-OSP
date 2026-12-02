@@ -209,6 +209,8 @@ private val DefaultAgusanViewportBounds: MapViewportBounds = PmTilesMetadata(
 data class MainUiState(
     val settings: UserSettings = UserSettings(),
     val pmtilesHttpUrl: String? = null,
+    val tilesUrlTemplate: String? = null,
+    val activeMapMetadata: PmTilesMetadata? = null,
     val glyphsUrlTemplate: String? = null,
     val routes: List<FiberRouteWithDetails> = emptyList(),
     val pins: List<AssetPinEntity> = emptyList(),
@@ -283,6 +285,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     private data class TransientState(
         val mode: MapInteractionMode = MapInteractionMode.IDLE,
         val pmtilesHttpUrl: String? = null,
+        val tilesUrlTemplate: String? = null,
+        val activeMapMetadata: PmTilesMetadata? = null,
         val glyphsUrlTemplate: String? = null,
         val selectedRouteUuid: String? = null,
         val selectedPin: AssetPinEntity? = null,
@@ -334,6 +338,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         MainUiState(
             settings = settings,
             pmtilesHttpUrl = t.pmtilesHttpUrl,
+            tilesUrlTemplate = t.tilesUrlTemplate,
+            activeMapMetadata = t.activeMapMetadata,
             glyphsUrlTemplate = t.glyphsUrlTemplate,
             routes = routes,
             pins = pins,
@@ -503,6 +509,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 OfflineMapSourceType.SAF_URI -> pmtilesServer.startWithUri(Uri.parse(entry.uriOrAssetPath), routeToken)
             }
             val httpUrl = pmtilesServer.getActivePmtilesUrl()
+            val tilesUrl = pmtilesServer.getTilesUrlTemplate()
             val glyphsUrl = pmtilesServer.getGlyphsUrlTemplate()
             val bounds = meta.toViewportBounds()
             val zoomOutOfRange = savedZoom < bounds.minZoom || savedZoom > bounds.maxZoom
@@ -520,6 +527,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
             transient.value = transient.value.copy(
                 pmtilesHttpUrl = httpUrl,
+                tilesUrlTemplate = tilesUrl,
+                activeMapMetadata = meta,
                 glyphsUrlTemplate = glyphsUrl,
                 viewportBounds = bounds,
                 cameraCenter = latestCameraCenter,
