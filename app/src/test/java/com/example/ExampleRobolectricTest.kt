@@ -1,19 +1,42 @@
 package com.example
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.ainzkowfi.fibertrace.BuildConfig
 import com.ainzkowfi.fibertrace.R
 import com.example.audio.SoundCue
 import com.example.audio.SoundEffectsManager
+import com.example.data.db.AssetPinEntity
+import com.example.data.db.AssetType
 import com.example.data.db.DefaultAgusanDelSurMap
+import com.example.data.db.FiberRouteEntity
+import com.example.data.db.FiberRouteWithDetails
 import com.example.data.db.LabelDensity
 import com.example.data.db.MapStyleMode
 import com.example.data.db.OfflineMapEntry
 import com.example.data.db.OfflineMapSourceType
 import com.example.data.db.PreferencesRepository
+import com.example.data.db.RepairLogEntity
+import com.example.data.db.RepairType
+import com.example.data.db.UserSettings
+import com.example.location.GpsTelemetry
 import com.example.map.LocalPmTilesServer
 import com.example.map.MapStyleBuilder
+import com.example.ui.components.MapSettingsSheet
+import com.example.ui.screens.IdleBottomHud
+import com.example.ui.screens.TopStatsBar
+import com.example.ui.theme.FiberTraceTheme
+import com.example.viewmodel.MainUiState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -22,6 +45,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -33,14 +57,17 @@ import java.net.URL
 @Config(sdk = [36])
 class ExampleRobolectricTest {
 
+    @get:Rule
+    val composeRule = createComposeRule()
+
     @Test
     fun `app identity matches FiberTrace-OSP and custom applicationId`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
         assertEquals("FiberTrace-OSP", appName)
         assertEquals("com.ainzkowfi.fibertrace", BuildConfig.APPLICATION_ID)
-        assertEquals("1.0.0", BuildConfig.VERSION_NAME)
-        assertEquals(1, BuildConfig.VERSION_CODE)
+        assertEquals("1.1.0", BuildConfig.VERSION_NAME)
+        assertEquals(2, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -107,6 +134,19 @@ class ExampleRobolectricTest {
         val server = LocalPmTilesServer(context)
         try {
             val meta = server.startWithAsset(DefaultAgusanDelSurMap.uriOrAssetPath, "agusan_test.pmtiles")
+            assertEquals(8, meta.minZoom)
+            assertEquals(13, meta.maxZoom)
+            assertEquals(9_716_288L, meta.fileSizeBytes)
+
+            val viewport = meta.toViewportBounds()
+            assertTrue("Expected slight offset beyond minLat so edge isn't stuck on screen side", viewport.minLat < meta.minLat)
+            assertTrue("Expected slight offset beyond maxLat so edge isn't stuck on screen side", viewport.maxLat > meta.maxLat)
+            assertTrue("Expected slight offset beyond minLng", viewport.minLng < meta.minLng)
+            assertTrue("Expected slight offset beyond maxLng", viewport.maxLng > meta.maxLng)
+            assertTrue("Expected regional minZoom >= 8.3", viewport.minZoom >= 8.3)
+            assertTrue(viewport.contains(meta.minLat, meta.minLng))
+            assertTrue(viewport.contains(meta.maxLat, meta.maxLng))
+
             assertTrue(meta.contains(8.5350, 125.7550)) // Province center
             assertTrue(meta.contains(8.5060, 125.9780)) // San Francisco
             assertTrue(meta.contains(8.7140, 125.7480)) // Bayugan City
@@ -114,6 +154,9 @@ class ExampleRobolectricTest {
             assertTrue(meta.contains(8.6780, 125.6470)) // Esperanza
             assertTrue(meta.contains(8.1870, 125.8470)) // Loreto
             assertFalse(meta.contains(14.5995, 120.9842)) // Manila is outside Agusan del Sur bounds
+            assertFalse(meta.contains(7.5006, 134.6242)) // Melekeok (Palau) is outside bounds
+            assertFalse(meta.contains(0.7893, 127.3634)) // Ternate (Indonesia) is outside bounds
+            assertFalse(meta.contains(1.4748, 124.8421)) // Manado (Indonesia) is outside bounds
 
             val pmtilesUrl = server.getActivePmtilesUrl()
             assertNotNull(pmtilesUrl)
@@ -301,5 +344,161 @@ class ExampleRobolectricTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `settings sheet exposes Team Sync and Plant Backup cleanly`() {
+        var qrClicked = false
+        var scanClicked = false
+        var wispClicked = false
+        var geoJsonClicked = false
+        var importClicked = false
+
+        composeRule.setContent {
+            FiberTraceTheme(darkTheme = true) {
+                MapSettingsSheet(
+                    settings = UserSettings(),
+                    onDismiss = {},
+                    onPickPmtilesClick = {},
+                    onSelectMap = {},
+                    onDeleteMap = {},
+                    onStyleModeChange = {},
+                    onLabelDensityChange = {},
+                    onSoundEffectsChange = {},
+                    onSaveTechnicianName = {},
+                    onExportFullPlantQr = { qrClicked = true },
+                    onOpenQrScanner = { scanClicked = true },
+                    onExportFullPlantWispClick = { wispClicked = true },
+                    onExportFullPlantGeoJsonClick = { geoJsonClicked = true },
+                    onImportSyncFileClick = { importClicked = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Team Sync & Plant Backup").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_generate_full_qr_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_scan_qr_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_export_wisp_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_export_geojson_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("settings_import_sync_file_button").performScrollTo().performClick()
+
+        assertTrue(qrClicked)
+        assertTrue(scanClicked)
+        assertTrue(wispClicked)
+        assertTrue(geoJsonClicked)
+        assertTrue(importClicked)
+    }
+
+    @Test
+    fun `flat bottom bar renders tiny labels under icons and toggles center add button`() {
+        var themeClicks = 0
+        var managerClicks = 0
+        var gpsClicks = 0
+        var settingsClicks = 0
+
+        composeRule.setContent {
+            var expanded by remember { mutableStateOf(false) }
+            FiberTraceTheme(darkTheme = false) {
+                IdleBottomHud(
+                    state = MainUiState(),
+                    fabExpanded = expanded,
+                    onToggleFab = { expanded = !expanded },
+                    onSetFabExpanded = { expanded = it },
+                    onCenterGps = { gpsClicks++ },
+                    onToggleStyle = { themeClicks++ },
+                    onOpenManager = { managerClicks++ },
+                    onOpenSettings = { settingsClicks++ }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Theme").assertIsDisplayed()
+        composeRule.onNodeWithText("Layers").assertIsDisplayed()
+        composeRule.onNodeWithText("Add").assertIsDisplayed()
+        composeRule.onNodeWithText("GPS").assertIsDisplayed()
+        composeRule.onNodeWithText("Settings").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("primary_add_fab").performClick()
+        composeRule.onNodeWithText("Close").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("quick_theme_toggle").performClick()
+        composeRule.onNodeWithTag("open_manager_button").performClick()
+        composeRule.onNodeWithTag("center_gps_button").performClick()
+        composeRule.onNodeWithTag("open_settings_button").performClick()
+
+        assertEquals(1, themeClicks)
+        assertEquals(1, managerClicks)
+        assertEquals(1, gpsClicks)
+        assertEquals(1, settingsClicks)
+    }
+
+    @Test
+    fun `tiny top stats bar displays routes length repairs pins loops and gps`() {
+        val route = FiberRouteEntity(
+            uuid = "r-top-1",
+            name = "Trunk 1",
+            coreCount = "24C",
+            colorHex = "#00E5FF",
+            slackPercent = 0.0,
+            totalPhysicalMeters = 1200.0,
+            updatedAt = 1L,
+            updatedBy = "Tech"
+        )
+        val loopPin = AssetPinEntity(
+            uuid = "p-loop",
+            routeUuid = "r-top-1",
+            assetType = AssetType.SLACK_COIL.name,
+            label = "LOOP-1",
+            chainageMeters = 200.0,
+            latitude = 8.5,
+            longitude = 125.9,
+            notes = "",
+            updatedAt = 1L,
+            updatedBy = "Tech",
+            loopMeters = 50.0
+        )
+        val napPin = loopPin.copy(
+            uuid = "p-nap",
+            assetType = AssetType.NAP.name,
+            label = "NAP-1",
+            loopMeters = 0.0
+        )
+        val repair = RepairLogEntity(
+            uuid = "rep-top-1",
+            routeUuid = "r-top-1",
+            repairType = RepairType.POINT_SPLICE.name,
+            startChainageMeters = 300.0,
+            endChainageMeters = null,
+            startLat = 8.5,
+            startLng = 125.9,
+            endLat = null,
+            endLng = null,
+            cause = "Tree",
+            hardwareUsed = "Dome Closure",
+            otdrLossDb = 0.12,
+            notes = "",
+            repairedAt = 1L,
+            repairedBy = "Tech",
+            updatedAt = 1L
+        )
+        val uiState = MainUiState(
+            routes = listOf(FiberRouteWithDetails(route, emptyList(), repairCount = 1, totalLoopMeters = 50.0)),
+            pins = listOf(loopPin, napPin),
+            repairs = listOf(repair),
+            gpsTelemetry = GpsTelemetry(hasGpsFix = true, accuracyMeters = 4.0f)
+        )
+
+        composeRule.setContent {
+            FiberTraceTheme(darkTheme = true) {
+                TopStatsBar(state = uiState)
+            }
+        }
+
+        composeRule.onNodeWithTag("top_stats_bar").assertIsDisplayed()
+        composeRule.onNodeWithText("1 Line · 1,250 m").assertIsDisplayed()
+        composeRule.onNodeWithText("1 Repair").assertIsDisplayed()
+        composeRule.onNodeWithText("2 Pins").assertIsDisplayed()
+        composeRule.onNodeWithText("1 Loop").assertIsDisplayed()
+        composeRule.onNodeWithText("±4m").assertIsDisplayed()
     }
 }

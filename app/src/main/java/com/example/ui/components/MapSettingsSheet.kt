@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,19 +29,26 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -79,7 +88,12 @@ fun MapSettingsSheet(
     onStyleModeChange: (MapStyleMode) -> Unit,
     onLabelDensityChange: (LabelDensity) -> Unit,
     onSoundEffectsChange: (Boolean) -> Unit,
-    onSaveTechnicianName: (String) -> Unit
+    onSaveTechnicianName: (String) -> Unit,
+    onExportFullPlantQr: () -> Unit = {},
+    onOpenQrScanner: () -> Unit = {},
+    onExportFullPlantWispClick: () -> Unit = {},
+    onExportFullPlantGeoJsonClick: () -> Unit = {},
+    onImportSyncFileClick: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
@@ -95,6 +109,8 @@ fun MapSettingsSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
@@ -347,6 +363,108 @@ fun MapSettingsSheet(
                     .testTag("save_settings_button")
             ) {
                 Text("Apply & Close")
+            }
+
+            // Team Sync & Plant Backup Section (moved from bottom bar)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("team_sync_backup_section")
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("Team Sync & Plant Backup", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Sync full fiber plant offline via animated QR frames or export/import .wisp & GeoJSON files.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onSaveTechnicianName(techName)
+                                onExportFullPlantQr()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("settings_generate_full_qr_button")
+                        ) {
+                            Icon(Icons.Default.QrCode2, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Full Plant QR", maxLines = 1)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                onSaveTechnicianName(techName)
+                                onOpenQrScanner()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                                .testTag("settings_scan_qr_button")
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Scan QR", maxLines = 1)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onSaveTechnicianName(techName)
+                                onExportFullPlantWispClick()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_export_wisp_button")
+                        ) {
+                            Icon(Icons.Default.FileUpload, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Export .wisp", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onSaveTechnicianName(techName)
+                                onExportFullPlantGeoJsonClick()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_export_geojson_button")
+                        ) {
+                            Icon(Icons.Default.Public, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("GeoJSON", maxLines = 1)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onSaveTechnicianName(techName)
+                            onImportSyncFileClick()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_import_sync_file_button")
+                    ) {
+                        Icon(Icons.Default.FileDownload, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import .wisp / GeoJSON File")
+                    }
+                }
             }
 
             // About & Version Footer Card

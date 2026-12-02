@@ -2,6 +2,7 @@ package com.example
 
 import com.ainzkowfi.fibertrace.BuildConfig
 import com.example.data.db.AssetPinEntity
+import com.example.data.db.AssetType
 import com.example.data.db.FiberRouteEntity
 import com.example.data.db.FiberRouteWithDetails
 import com.example.data.db.FiberVertexEntity
@@ -10,6 +11,9 @@ import com.example.data.db.RepairType
 import com.example.geo.CorridorEngine
 import com.example.geo.GeoMath
 import com.example.geo.LatLngPoint
+import com.example.location.GpsStabilizer
+import com.example.location.RawLocationSample
+import com.example.sync.GeoJsonSyncConverter
 import com.example.sync.MultiFrameQrAssembler
 import com.example.sync.QrSyncEngine
 import com.example.sync.SyncBundle
@@ -311,5 +315,194 @@ class FiberPlantMathAndSyncTest {
         val sameVersionJson = """{"tag_name": "v1.0.0", "html_url": "https://github.com/ainzkowfi/FiberTrace-OSP/releases/tag/v1.0.0"}"""
         assertNull(UpdateChecker.parseLatestReleaseJson(sameVersionJson, "1.0.0"))
         assertNull(UpdateChecker.parseLatestReleaseJson("not-json-at-all", "1.0.0"))
+    }
+
+    @Test
+    fun gpsStabilizerLocksStandingSwayGatesCoarseNetworkAndTracksMovement() {
+        val stabilizer = GpsStabilizer()
+        val baseLat = 8.506000
+        val baseLng = 125.978000
+
+        // Initial GPS fix (~4m accuracy)
+        val first = stabilizer.process(
+            RawLocationSample(
+                latitude = baseLat,
+                longitude = baseLng,
+                accuracyMeters = 4.0f,
+                speedMps = 0.2f,
+                bearingDegrees = 0f,
+                hasBearing = false,
+                provider = "gps",
+                timestampMs = 1_000L
+            )
+        )
+        assertNotNull(first)
+        assertTrue(first!!.isStationary)
+        assertEquals(baseLat, first.latitude!!, 1e-7)
+        assertEquals(baseLng, first.longitude!!, 1e-7)
+
+        // Simulate random +/-0.5m to 0.8m standing sway in multiple directions around base
+        // ~0.000005 deg lat ~= 0.56m, ~0.000005 deg lng ~= 0.55m
+        val sways = listOf(
+            0.000005 to 0.000004,
+            -0.000005 to 0.000003,
+            0.000004 to -0.000005,
+            -0.000004 to -0.000004,
+            0.000006 to 0.0
+        )
+        sways.forEachIndexed { idx, (dLat, dLng) ->
+            val out = stabilizer.process(
+                RawLocationSample(
+                    latitude = baseLat + dLat,
+                    longitude = baseLng + dLng,
+                    accuracyMeters = 4.2f,
+                    speedMps = 0.35f,
+                    bearingDegrees = 45f * idx,
+                    hasBearing = true,
+                    provider = "gps",
+                    timestampMs = 2_000L + idx * 1_000L
+                )
+            )
+            assertNotNull(out)
+            assertTrue("Should stay locked during standing sway #$idx", out!!.isStationary)
+            assertEquals("Latitude must not sway while standing (#$idx)", baseLat, out.latitude!!, 1e-7)
+            assertEquals("Longitude must not sway while standing (#$idx)", baseLng, out.longitude!!, 1e-7)
+        }
+
+        // Coarse network fix 30m away arriving within 15s must be rejected
+        val rejectedNet = stabilizer.process(
+            RawLocationSample(
+                latitude = baseLat + 0.0003,
+                longitude = baseLng + 0.0003,
+                accuracyMeters = 28.0f,
+                speedMps = 0f,
+                bearingDegrees = 0f,
+                hasBearing = false,
+                provider = "network",
+                timestampMs = 7_500L
+            )
+        )
+        assertNull("Coarse network fix should be rejected while fresh GPS is active", rejectedNet)
+
+        // Walking 10m north at 1.4 m/s breaks deadband and updates location smoothly
+        val movedLat = baseLat + 0.00009 // ~10m north
+        val moved = stabilizer.process(
+            RawLocationSample(
+                latitude = movedLat,
+                longitude = baseLng,
+                accuracyMeters = 3.8f,
+                speedMps = 1.4f,
+                bearingDegrees = 0f,
+                hasBearing = true,
+                provider = "gps",
+                timestampMs = 9_000L
+            )
+        )
+        assertNotNull(moved)
+        assertFalse(moved!!.isStationary)
+        assertTrue("Expected smoothed coordinate to advance north", moved.latitude!! > baseLat + 0.00003)
+        assertTrue("Expected smoothed EMA coordinate not to overshoot target", moved.latitude <= movedLat)
+
+        // Circular compass smoothing wraps cleanly across 355 -> 5 degrees
+        val wrapped = GpsStabilizer.smoothCompassBearing(355f, 5f, alpha = 0.5f)
+        assertEquals(0f, GpsStabilizer.angularDistanceDegrees(wrapped, 0f), 0.1f)
+    }
+
+    @Test
+    fun geoJsonExportAndImportRoundTripsPlantAndChecksSchemaVersion() {
+        val route = FiberRouteEntity(
+            uuid = "route-geo-1",
+            name = "San Francisco Trunk",
+            coreCount = "48C",
+            colorHex = "#00E5FF",
+            slackPercent = 3.0,
+            totalPhysicalMeters = 640.0,
+            isVisible = true,
+            updatedAt = 5000L,
+            updatedBy = "TechGeo"
+        )
+        val vertices = listOf(
+            FiberVertexEntity("v-geo-0", route.uuid, 0, 8.5010, 125.9710),
+            FiberVertexEntity("v-geo-1", route.uuid, 1, 8.5040, 125.9740)
+        )
+        val loopPin = AssetPinEntity(
+            uuid = "pin-loop-1",
+            routeUuid = route.uuid,
+            assetType = AssetType.SLACK_COIL.name,
+            label = "LOOP-BAYUGAN-1",
+            chainageMeters = 250.0,
+            latitude = 8.5025,
+            longitude = 125.9725,
+            notes = "Pole #14 service coil",
+            isVisible = true,
+            updatedAt = 5100L,
+            updatedBy = "TechGeo",
+            loopMeters = 35.0
+        )
+        val repair = RepairLogEntity(
+            uuid = "repair-geo-1",
+            routeUuid = route.uuid,
+            repairType = RepairType.REPLACED_SPAN.name,
+            startChainageMeters = 310.0,
+            endChainageMeters = 360.0,
+            startLat = 8.5028,
+            startLng = 125.9728,
+            endLat = 8.5032,
+            endLng = 125.9732,
+            cause = "Truck Snag",
+            hardwareUsed = "Dome Closure",
+            otdrLossDb = 0.18,
+            notes = "Mid-span splice",
+            repairedAt = 5200L,
+            repairedBy = "TechGeo",
+            isVisible = true,
+            updatedAt = 5200L,
+            isDeleted = false
+        )
+
+        val bundle = SyncBundle(
+            exportedAt = 6000L,
+            exportedBy = "TechGeo",
+            scopeLabel = "Full Fiber Plant",
+            routes = listOf(route),
+            vertices = vertices,
+            pins = listOf(loopPin),
+            repairs = listOf(repair)
+        )
+
+        val geoJson = GeoJsonSyncConverter.exportToGeoJson(bundle)
+        assertTrue(geoJson.contains("\"FeatureCollection\""))
+        assertTrue(geoJson.contains("\"LineString\""))
+        assertTrue(geoJson.contains("\"schemaVersion\": 1"))
+
+        val decodedResult = GeoJsonSyncConverter.decodeGeoJsonOrWisp(geoJson)
+        assertTrue(decodedResult is SyncDecodeResult.Success)
+        val decoded = (decodedResult as SyncDecodeResult.Success).bundle
+        assertEquals(1, decoded.routes.size)
+        assertEquals("San Francisco Trunk", decoded.routes.first().name)
+        assertEquals(2, decoded.vertices.size)
+        assertEquals(1, decoded.pins.size)
+        assertEquals(35.0, decoded.pins.first().loopMeters, 0.01)
+        assertEquals(AssetType.SLACK_COIL.name, decoded.pins.first().assetType)
+        assertEquals(1, decoded.repairs.size)
+        assertEquals(0.18, decoded.repairs.first().otdrLossDb, 0.01)
+        assertEquals(8.5032, decoded.repairs.first().endLat!!, 1e-6)
+
+        // Also accepts native .wisp JSON seamlessly
+        val wispJson = QrSyncEngine.toJson(bundle)
+        val wispDecoded = GeoJsonSyncConverter.decodeGeoJsonOrWisp(wispJson)
+        assertTrue(wispDecoded is SyncDecodeResult.Success)
+        assertEquals(1, (wispDecoded as SyncDecodeResult.Success).bundle.routes.size)
+
+        // Rejects GeoJSON carrying a newer schemaVersion
+        val futureGeoJson = """
+            {
+              "type": "FeatureCollection",
+              "properties": {"schemaVersion": 99},
+              "features": []
+            }
+        """.trimIndent()
+        val futureRes = GeoJsonSyncConverter.decodeGeoJsonOrWisp(futureGeoJson)
+        assertTrue(futureRes is SyncDecodeResult.UnsupportedSchema)
     }
 }

@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
                     onLogRepairAtOtdrFault = viewModel::logRepairAtOtdrFault,
                     onExitOtdr = viewModel::exitOtdrLocate,
                     onExportFullPlantQr = viewModel::exportFullPlantQr,
+                    onExportFullPlantFile = viewModel::exportFullPlantFileToUri,
                     onExportRouteQr = viewModel::exportSingleRouteQr,
                     onExportRepairQr = viewModel::exportSingleRepairQr,
                     onDismissQrExport = viewModel::dismissQrExport,

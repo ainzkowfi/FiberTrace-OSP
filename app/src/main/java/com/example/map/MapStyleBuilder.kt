@@ -197,7 +197,7 @@ object MapStyleBuilder {
                     put("type", "fill")
                     put("source", "offline_pmtiles")
                     put("source-layer", "buildings")
-                    put("minzoom", 13)
+                    put("minzoom", 12)
                     put("paint", JSONObject().apply {
                         put("fill-color", buildingColor)
                         put("fill-opacity", 0.78)
@@ -305,14 +305,14 @@ object MapStyleBuilder {
                     put("source", "offline_pmtiles")
                     put("source-layer", "roads")
                     put("filter", pmMinorFilter)
-                    put("minzoom", 11)
+                    put("minzoom", 10)
                     put("layout", JSONObject().apply {
                         put("line-cap", "round")
                         put("line-join", "round")
                     })
                     put("paint", JSONObject().apply {
                         put("line-color", roadMinorColor)
-                        put("line-width", zoomLineWidth(11 to 1.0, 14 to 2.2, 17 to 4.5))
+                        put("line-width", zoomLineWidth(10 to 0.9, 13 to 1.8, 17 to 4.5))
                     })
                 }
             )
@@ -573,7 +573,7 @@ object MapStyleBuilder {
                             put("text-font", defaultFont)
                             put("text-size", zoomLineWidth(11 to 10.5, 14 to 12.5))
                             put("text-max-width", 8)
-                            put("text-padding", 4)
+                            put("text-padding", 2)
                         })
                         put("paint", JSONObject().apply {
                             put("text-color", textSubtleColor)
@@ -604,7 +604,7 @@ object MapStyleBuilder {
                         put("text-font", defaultFont)
                         put("text-size", zoomLineWidth(9 to 11.5, 13 to 13.5))
                         put("text-max-width", 8)
-                        put("text-padding", 4)
+                        put("text-padding", 2)
                     })
                     put("paint", JSONObject().apply {
                         put("text-color", textColor)
@@ -631,9 +631,9 @@ object MapStyleBuilder {
                     put("layout", JSONObject().apply {
                         put("text-field", nameExpr)
                         put("text-font", defaultFont)
-                        put("text-size", zoomLineWidth(6 to 12.5, 10 to 15.0, 14 to 17.5))
+                        put("text-size", zoomLineWidth(8 to 13.0, 11 to 15.5, 14 to 17.5))
                         put("text-max-width", 9)
-                        put("text-padding", 6)
+                        put("text-padding", 4)
                     })
                     put("paint", JSONObject().apply {
                         put("text-color", textColor)

@@ -35,8 +35,11 @@ import com.example.location.GpsTelemetry
 import com.example.location.OfflineLocationTracker
 import com.example.map.LocalPmTilesServer
 import com.example.map.MapCameraCommand
+import com.example.map.MapViewportBounds
+import com.example.map.PmTilesMetadata
 import com.example.sync.ConflictDetector
 import com.example.sync.ConflictResolutionChoice
+import com.example.sync.GeoJsonSyncConverter
 import com.example.sync.ImportPreview
 import com.example.sync.MultiFrameQrAssembler
 import com.example.sync.QrPacketSet
@@ -51,6 +54,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -189,6 +193,19 @@ data class VisualBurst(
     val tone: FeedbackTone
 )
 
+private val DefaultAgusanViewportBounds: MapViewportBounds = PmTilesMetadata(
+    minZoom = 8,
+    maxZoom = 13,
+    minLat = 7.75,
+    minLng = 125.00,
+    maxLat = 9.32,
+    maxLng = 126.45,
+    centerZoom = 9,
+    centerLat = DefaultAgusanDelSurMap.centerLat,
+    centerLng = DefaultAgusanDelSurMap.centerLng,
+    fileSizeBytes = DefaultAgusanDelSurMap.fileSizeBytes
+).toViewportBounds()
+
 data class MainUiState(
     val settings: UserSettings = UserSettings(),
     val pmtilesHttpUrl: String? = null,
@@ -210,6 +227,7 @@ data class MainUiState(
     val gpsTelemetry: GpsTelemetry = GpsTelemetry(),
     val cameraCenter: LatLngPoint = LatLngPoint(DefaultAgusanDelSurMap.centerLat, DefaultAgusanDelSurMap.centerLng),
     val cameraZoom: Double = 9.5,
+    val viewportBounds: MapViewportBounds = DefaultAgusanViewportBounds,
     val cameraCommand: MapCameraCommand? = null,
     val showRouteSetupDialog: Boolean = false,
     val editingRouteForDialog: FiberRouteWithDetails? = null,
@@ -246,6 +264,12 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     private var burstCounter = 1L
     private var lastLoadedMapId: String? = null
 
+    @Volatile
+    private var latestCameraCenter: LatLngPoint =
+        LatLngPoint(DefaultAgusanDelSurMap.centerLat, DefaultAgusanDelSurMap.centerLng)
+    @Volatile
+    private var latestCameraZoom: Double = 9.5
+
     private fun feedback(message: String, tone: FeedbackTone = FeedbackTone.INFO): StatusFeedback {
         feedbackCounter++
         return StatusFeedback(message = message, tone = tone, id = feedbackCounter)
@@ -271,6 +295,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val otdrSession: OtdrSession? = null,
         val cameraCenter: LatLngPoint = LatLngPoint(DefaultAgusanDelSurMap.centerLat, DefaultAgusanDelSurMap.centerLng),
         val cameraZoom: Double = 9.5,
+        val viewportBounds: MapViewportBounds = DefaultAgusanViewportBounds,
         val cameraCommand: MapCameraCommand? = null,
         val showRouteSetupDialog: Boolean = false,
         val editingRouteForDialog: FiberRouteWithDetails? = null,
@@ -294,15 +319,18 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     private val transient = MutableStateFlow(TransientState())
 
+    private val routesWithCorridorsFlow = repository.activeRoutesWithDetails.map { routes ->
+        val visibleRoutes = routes.filter { it.route.isVisible }
+        routes to CorridorEngine.analyzeCorridors(visibleRoutes)
+    }
+
     val uiState: StateFlow<MainUiState> = combine(
         preferencesRepository.settingsFlow,
-        repository.activeRoutesWithDetails,
+        routesWithCorridorsFlow,
         repository.activePins,
         repository.activeRepairs,
         combine(locationTracker.telemetry, transient) { gps, t -> gps to t }
-    ) { settings, routes, pins, repairs, (gps, t) ->
-        val visibleRoutes = routes.filter { it.route.isVisible }
-        val corridorAnalysis = CorridorEngine.analyzeCorridors(visibleRoutes)
+    ) { settings, (routes, corridorAnalysis), pins, repairs, (gps, t) ->
         MainUiState(
             settings = settings,
             pmtilesHttpUrl = t.pmtilesHttpUrl,
@@ -324,6 +352,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             gpsTelemetry = gps,
             cameraCenter = t.cameraCenter,
             cameraZoom = t.cameraZoom,
+            viewportBounds = t.viewportBounds,
             cameraCommand = t.cameraCommand,
             showRouteSetupDialog = t.showRouteSetupDialog,
             editingRouteForDialog = t.editingRouteForDialog,
@@ -361,7 +390,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                         entry = activeMap,
                         moveCameraToBounds = false,
                         savedLat = settings.lastCenterLat,
-                        savedLng = settings.lastCenterLng
+                        savedLng = settings.lastCenterLng,
+                        savedZoom = settings.lastZoom
                     )
                 }
             }
@@ -462,8 +492,9 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     private suspend fun mountOfflineMap(
         entry: OfflineMapEntry,
         moveCameraToBounds: Boolean,
-        savedLat: Double = transient.value.cameraCenter.latitude,
-        savedLng: Double = transient.value.cameraCenter.longitude
+        savedLat: Double = latestCameraCenter.latitude,
+        savedLng: Double = latestCameraCenter.longitude,
+        savedZoom: Double = latestCameraZoom
     ) {
         runCatching {
             val routeToken = "${entry.id}_${System.currentTimeMillis()}.pmtiles"
@@ -473,18 +504,31 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             }
             val httpUrl = pmtilesServer.getActivePmtilesUrl()
             val glyphsUrl = pmtilesServer.getGlyphsUrlTemplate()
-            val shouldRecenter = moveCameraToBounds || !meta.contains(savedLat, savedLng)
+            val bounds = meta.toViewportBounds()
+            val zoomOutOfRange = savedZoom < bounds.minZoom || savedZoom > bounds.maxZoom
+            val shouldRecenter = moveCameraToBounds || !bounds.contains(savedLat, savedLng)
+            val resolvedLat = if (shouldRecenter) meta.centerLat.coerceIn(bounds.minLat, bounds.maxLat) else savedLat.coerceIn(bounds.minLat, bounds.maxLat)
+            val resolvedLng = if (shouldRecenter) meta.centerLng.coerceIn(bounds.minLng, bounds.maxLng) else savedLng.coerceIn(bounds.minLng, bounds.maxLng)
+            val resolvedZoom = if (shouldRecenter) {
+                meta.centerZoom.toDouble().coerceAtLeast(bounds.minZoom.coerceAtLeast(9.0)).coerceAtMost(bounds.maxZoom)
+            } else {
+                savedZoom.coerceIn(bounds.minZoom, bounds.maxZoom)
+            }
+
+            latestCameraCenter = LatLngPoint(resolvedLat, resolvedLng)
+            latestCameraZoom = resolvedZoom
+
             transient.value = transient.value.copy(
                 pmtilesHttpUrl = httpUrl,
                 glyphsUrlTemplate = glyphsUrl,
-                cameraCenter = if (shouldRecenter) LatLngPoint(meta.centerLat, meta.centerLng) else transient.value.cameraCenter,
-                cameraZoom = if (shouldRecenter) meta.centerZoom.toDouble().coerceAtLeast(9.5) else transient.value.cameraZoom,
+                viewportBounds = bounds,
+                cameraCenter = latestCameraCenter,
+                cameraZoom = resolvedZoom,
                 statusFeedback = feedback("Loaded map: ${entry.name}", FeedbackTone.SUCCESS)
             )
-            if (shouldRecenter && abs(meta.centerLat) > 0.001 && abs(meta.centerLng) > 0.001) {
-                val targetZoom = meta.centerZoom.toDouble().coerceAtLeast(9.5)
-                issueCameraMove(meta.centerLat, meta.centerLng, targetZoom)
-                preferencesRepository.setLastCamera(meta.centerLat, meta.centerLng, targetZoom)
+            if ((shouldRecenter || zoomOutOfRange) && abs(resolvedLat) > 0.001 && abs(resolvedLng) > 0.001) {
+                issueCameraMove(resolvedLat, resolvedLng, resolvedZoom)
+                preferencesRepository.setLastCamera(resolvedLat, resolvedLng, resolvedZoom)
             }
         }.onFailure { err ->
             soundEffects.play(SoundCue.ERROR_ALERT)
@@ -530,10 +574,13 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onCameraMoving(center: LatLngPoint, zoom: Double) {
-        transient.value = transient.value.copy(cameraCenter = center, cameraZoom = zoom)
+        latestCameraCenter = center
+        latestCameraZoom = zoom
     }
 
     fun onCameraCenterChanged(center: LatLngPoint, zoom: Double) {
+        latestCameraCenter = center
+        latestCameraZoom = zoom
         transient.value = transient.value.copy(cameraCenter = center, cameraZoom = zoom)
         viewModelScope.launch {
             preferencesRepository.setLastCamera(center.latitude, center.longitude, zoom)
@@ -752,8 +799,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun dropDotAtCrosshair() {
-        val center = transient.value.cameraCenter
-        appendDrawingVertex(center)
+        appendDrawingVertex(latestCameraCenter)
     }
 
     fun dropDotAtGps() {
@@ -923,7 +969,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun handleIdleMapTap(tap: LatLngPoint, screenPoint: PointF, state: MainUiState) {
         // Dynamic tap tolerance scaled slightly by zoom
-        val tapToleranceMeters = (45.0 * (15.0 / state.cameraZoom.coerceIn(10.0, 19.0))).coerceIn(18.0, 90.0)
+        val tapToleranceMeters = (45.0 * (15.0 / latestCameraZoom.coerceIn(10.0, 19.0))).coerceIn(18.0, 90.0)
 
         // If already isolated on a single route, check tapping X / background or pins/repairs on that route
         if (state.selectedRouteUuid != null) {
@@ -1027,7 +1073,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val session = transient.value.drawingSession ?: return
         if (session.inputMode != DrawingInputMode.MANUAL) return
 
-        val hitRadius = zoomTapToleranceMeters(transient.value.cameraZoom, tap.latitude, dpRadius = 16.0)
+        val hitRadius = zoomTapToleranceMeters(latestCameraZoom, tap.latitude, dpRadius = 16.0)
         val verts = session.vertices
         if (verts.isNotEmpty()) {
             val lastIdx = verts.lastIndex
@@ -1134,7 +1180,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun handleEditRouteTap(tap: LatLngPoint) {
         val edit = transient.value.routeEditSession ?: return
-        val hitRadius = zoomTapToleranceMeters(transient.value.cameraZoom, tap.latitude, dpRadius = 24.0)
+        val hitRadius = zoomTapToleranceMeters(latestCameraZoom, tap.latitude, dpRadius = 24.0)
 
         // 1. Check if tapping an existing user vertex dot (strictly user dots only — never insert midpoints)
         val nearestVertex = edit.vertices.withIndex().minByOrNull { (_, pt) ->
@@ -1171,7 +1217,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val idx = edit.selectedVertexIndex ?: return
         soundEffects.play(SoundCue.DROP_DOT)
         val updated = edit.vertices.toMutableList()
-        updated[idx] = transient.value.cameraCenter
+        updated[idx] = latestCameraCenter
         transient.value = transient.value.copy(
             routeEditSession = edit.copy(vertices = updated),
             visualBurst = nextBurst(FeedbackTone.INFO)
@@ -1249,7 +1295,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     // --- Asset Pin Placement & Isolated Pin Edit ---
 
     fun startAddAssetPinAtCrosshair(defaultAssetType: AssetType = AssetType.NAP) {
-        val center = transient.value.cameraCenter
+        val center = latestCameraCenter
         val visibleRoutes = uiState.value.routes.filter { it.route.isVisible }
         val snap = CorridorEngine.queryRoutesAtPoint(center, visibleRoutes, maxRadiusMeters = 50.0).firstOrNull()
         soundEffects.play(if (snap != null) SoundCue.SNAP_LOCK else SoundCue.DROP_DOT)
@@ -1327,7 +1373,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun moveEditingPinToCrosshair() {
-        repositionEditingPin(transient.value.cameraCenter)
+        repositionEditingPin(latestCameraCenter)
     }
 
     private fun repositionEditingPin(target: LatLngPoint) {
@@ -1509,7 +1555,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun snapRepairAtCrosshair() {
-        handleRepairPickTap(transient.value.cameraCenter)
+        handleRepairPickTap(latestCameraCenter)
     }
 
     fun snapRepairAtGps() {
@@ -1828,27 +1874,56 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- QR Sync & File Export / Import ---
 
+    private suspend fun buildFullPlantBundle(): SyncBundle = withContext(Dispatchers.IO) {
+        SyncBundle(
+            schemaVersion = QrSyncEngine.SUPPORTED_SCHEMA_VERSION,
+            appVersionCode = BuildConfig.VERSION_CODE,
+            exportedAt = System.currentTimeMillis(),
+            exportedBy = uiState.value.settings.technicianName,
+            scopeLabel = "Full Fiber Plant",
+            routes = repository.getAllRoutesIncludingDeleted(),
+            vertices = repository.getAllVerticesOnce(),
+            pins = repository.getAllPinsIncludingDeleted(),
+            repairs = repository.getAllRepairsIncludingDeleted()
+        )
+    }
+
     fun exportFullPlantQr() {
         viewModelScope.launch {
-            val bundle = withContext(Dispatchers.IO) {
-                SyncBundle(
-                    schemaVersion = QrSyncEngine.SUPPORTED_SCHEMA_VERSION,
-                    appVersionCode = BuildConfig.VERSION_CODE,
-                    exportedAt = System.currentTimeMillis(),
-                    exportedBy = uiState.value.settings.technicianName,
-                    scopeLabel = "Full Fiber Plant",
-                    routes = repository.getAllRoutesIncludingDeleted(),
-                    vertices = repository.getAllVerticesOnce(),
-                    pins = repository.getAllPinsIncludingDeleted(),
-                    repairs = repository.getAllRepairsIncludingDeleted()
-                )
-            }
+            val bundle = buildFullPlantBundle()
             val packets = QrSyncEngine.encodeToQrPackets(bundle)
             transient.value = transient.value.copy(
                 activeQrExportPackets = packets,
                 activeQrExportTitle = "Full Fiber Plant Sync",
                 activeQrExportBundle = bundle
             )
+        }
+    }
+
+    fun exportFullPlantFileToUri(uri: Uri, asGeoJson: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val bundle = buildFullPlantBundle()
+                val payload = if (asGeoJson) {
+                    GeoJsonSyncConverter.exportToGeoJson(bundle)
+                } else {
+                    QrSyncEngine.toJson(bundle)
+                }
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(payload.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                soundEffects.play(SoundCue.SUCCESS_SAVE)
+                val extLabel = if (asGeoJson) ".geojson" else ".wisp"
+                transient.value = transient.value.copy(
+                    statusFeedback = feedback("Exported full plant $extLabel backup", FeedbackTone.SUCCESS)
+                )
+            }.onFailure { err ->
+                soundEffects.play(SoundCue.ERROR_ALERT)
+                transient.value = transient.value.copy(
+                    statusFeedback = feedback("Backup export failed: ${err.message}", FeedbackTone.ERROR)
+                )
+            }
         }
     }
 
@@ -1969,7 +2044,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 getApplication<Application>().contentResolver.openInputStream(uri)
                     ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
             }.getOrNull()
-            when (val decoded = json?.let { QrSyncEngine.decodeJsonChecked(it) }) {
+            val techActor = uiState.value.settings.technicianName
+            when (val decoded = json?.let { GeoJsonSyncConverter.decodeGeoJsonOrWisp(it, techActor) }) {
                 is SyncDecodeResult.Success -> {
                     soundEffects.play(SoundCue.SNAP_LOCK)
                     transient.value = transient.value.copy(showQrScanner = false)
@@ -1986,7 +2062,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 is SyncDecodeResult.Invalid, null -> {
                     soundEffects.play(SoundCue.ERROR_ALERT)
                     transient.value = transient.value.copy(
-                        statusFeedback = feedback("Invalid .wisp / .json sync file", FeedbackTone.ERROR)
+                        statusFeedback = feedback("Invalid .wisp / GeoJSON sync file", FeedbackTone.ERROR)
                     )
                 }
             }

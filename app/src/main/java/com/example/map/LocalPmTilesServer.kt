@@ -36,6 +36,18 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
+data class MapViewportBounds(
+    val minLat: Double,
+    val minLng: Double,
+    val maxLat: Double,
+    val maxLng: Double,
+    val minZoom: Double,
+    val maxZoom: Double = 20.0
+) {
+    fun contains(lat: Double, lng: Double): Boolean =
+        lat in minLat..maxLat && lng in minLng..maxLng
+}
+
 data class PmTilesMetadata(
     val minZoom: Int,
     val maxZoom: Int,
@@ -50,6 +62,23 @@ data class PmTilesMetadata(
 ) {
     fun contains(lat: Double, lng: Double): Boolean =
         lat in (minLat - 0.15)..(maxLat + 0.15) && lng in (minLng - 0.15)..(maxLng + 0.15)
+
+    fun toViewportBounds(offsetFraction: Double = 0.045): MapViewportBounds {
+        val latSpan = (maxLat - minLat).coerceAtLeast(0.05)
+        val lngSpan = (maxLng - minLng).coerceAtLeast(0.05)
+        val latOffset = (latSpan * offsetFraction).coerceIn(0.015, 0.075)
+        val lngOffset = (lngSpan * offsetFraction).coerceIn(0.015, 0.075)
+        val isRegionalExtract = latSpan < 3.5 && lngSpan < 3.5
+        val effectiveMinZoom = max(minZoom.toDouble(), if (isRegionalExtract) 8.3 else 5.0)
+        return MapViewportBounds(
+            minLat = (minLat - latOffset).coerceAtLeast(-85.0),
+            minLng = (minLng - lngOffset).coerceAtLeast(-180.0),
+            maxLat = (maxLat + latOffset).coerceAtMost(85.0),
+            maxLng = (maxLng + lngOffset).coerceAtMost(180.0),
+            minZoom = effectiveMinZoom,
+            maxZoom = max(20.0, maxZoom.toDouble())
+        )
+    }
 }
 
 private sealed interface PmTilesBackingSource {
@@ -269,7 +298,7 @@ class LocalPmTilesServer(private val context: Context) {
 
     private fun parseHeaderFromBytes(bytes: ByteArray, totalSize: Long): PmTilesMetadata {
         if (bytes.size < 127) {
-            return PmTilesMetadata(5, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
+            return PmTilesMetadata(8, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
         }
         val headerBuf = ByteBuffer.wrap(bytes, 0, 127).order(ByteOrder.LITTLE_ENDIAN)
         val magic = ByteArray(7)
@@ -277,7 +306,7 @@ class LocalPmTilesServer(private val context: Context) {
         val magicStr = String(magic, Charsets.US_ASCII)
         val version = headerBuf.get().toInt() and 0xFF
         if (magicStr != "PMTiles" || version != 3) {
-            return PmTilesMetadata(5, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
+            return PmTilesMetadata(8, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
         }
         headerBuf.position(100)
         val minZoom = headerBuf.get().toInt() and 0xFF

@@ -29,6 +29,7 @@ import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
@@ -155,6 +156,7 @@ fun MapLibreCanvas(
     initialLat: Double,
     initialLng: Double,
     initialZoom: Double,
+    viewportBounds: MapViewportBounds? = null,
     renderData: MapRenderData,
     pulseProgress: Float,
     cameraCommand: MapCameraCommand?,
@@ -174,6 +176,7 @@ fun MapLibreCanvas(
     val latestOnCameraMoving by rememberUpdatedState(onCameraMoving)
     val latestRenderData by rememberUpdatedState(renderData)
     val latestPulseProgress by rememberUpdatedState(pulseProgress)
+    val latestViewportBounds by rememberUpdatedState(viewportBounds)
 
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
@@ -181,6 +184,8 @@ fun MapLibreCanvas(
     val mapView = remember {
         val options = MapLibreMapOptions.createFromAttributes(context, null).apply {
             textureMode(true)
+            crossSourceCollisions(false)
+            setPrefetchZoomDelta(1)
         }
         MapView(context, options).apply {
             onCreate(null)
@@ -215,7 +220,7 @@ fun MapLibreCanvas(
         }
     }
 
-    // Apply style cleanly from one single LaunchedEffect whenever map, PMTiles URL, style mode, or density changes
+    // Apply style cleanly when PMTiles URL, glyphs URL, theme mode, or label density changes
     LaunchedEffect(mapInstance, pmtilesHttpUrl, glyphsUrlTemplate, styleMode, labelDensity) {
         val map = mapInstance ?: return@LaunchedEffect
         styleReady = false
@@ -227,29 +232,82 @@ fun MapLibreCanvas(
         )
         map.setStyle(Style.Builder().fromJson(styleJson)) { style ->
             ensureOverlaySourcesAndLayers(style, styleMode)
-            pushRenderDataToStyle(style, latestRenderData, latestPulseProgress)
+            pushRenderDataToStyle(style, latestRenderData)
+            updatePulseLayers(style, latestPulseProgress, latestRenderData)
             styleReady = true
         }
     }
 
-    // Push updated plant geometry & selection changes to MapLibre sources
-    LaunchedEffect(mapInstance, styleReady, renderData, pulseProgress) {
+    // Apply active PMTiles camera bounds (with small edge offset) and min/max zoom constraints
+    LaunchedEffect(mapInstance, viewportBounds) {
+        val map = mapInstance ?: return@LaunchedEffect
+        val bounds = viewportBounds ?: return@LaunchedEffect
+        val latLngBounds = LatLngBounds.Builder()
+            .include(LatLng(bounds.minLat, bounds.minLng))
+            .include(LatLng(bounds.maxLat, bounds.maxLng))
+            .build()
+        map.setLatLngBoundsForCameraTarget(latLngBounds)
+        map.setMinZoomPreference(bounds.minZoom)
+        map.setMaxZoomPreference(bounds.maxZoom)
+
+        val pos = map.cameraPosition
+        val currentTarget = pos.target
+        if (currentTarget != null) {
+            val clampedLat = currentTarget.latitude.coerceIn(bounds.minLat, bounds.maxLat)
+            val clampedLng = currentTarget.longitude.coerceIn(bounds.minLng, bounds.maxLng)
+            val clampedZoom = pos.zoom.coerceIn(bounds.minZoom, bounds.maxZoom)
+            if (clampedLat != currentTarget.latitude ||
+                clampedLng != currentTarget.longitude ||
+                clampedZoom != pos.zoom
+            ) {
+                map.moveCamera(
+                    CameraUpdateFactory.newLatLngZoom(
+                        LatLng(clampedLat, clampedLng),
+                        clampedZoom
+                    )
+                )
+            }
+        }
+    }
+
+    // Push plant geometry & selection changes ONLY when renderData actually changes (never at 60fps pulse)
+    LaunchedEffect(mapInstance, styleReady, renderData) {
         if (!styleReady) return@LaunchedEffect
         val style = mapInstance?.style ?: return@LaunchedEffect
-        pushRenderDataToStyle(style, renderData, pulseProgress)
+        pushRenderDataToStyle(style, renderData)
+        updatePulseLayers(style, latestPulseProgress, renderData)
+    }
+
+    // Animate pulse halo CircleLayer uniforms cleanly on GL without rebuilding GeoJSON sources
+    LaunchedEffect(
+        mapInstance,
+        styleReady,
+        pulseProgress,
+        renderData.isDrawingMode,
+        renderData.otdrFaultPoint,
+        renderData.otdrSuspectRepairUuids
+    ) {
+        if (!styleReady) return@LaunchedEffect
+        val style = mapInstance?.style ?: return@LaunchedEffect
+        updatePulseLayers(style, pulseProgress, renderData)
     }
 
     // Execute explicit camera move commands (center on GPS, PMTiles file bounds, OTDR fault, or +/- zoom)
     LaunchedEffect(mapInstance, cameraCommand?.id) {
         val cmd = cameraCommand ?: return@LaunchedEffect
         val map = mapInstance ?: return@LaunchedEffect
+        val minZ = latestViewportBounds?.minZoom ?: 8.3
+        val maxZ = latestViewportBounds?.maxZoom ?: 20.0
         if (cmd.zoomDelta != null) {
-            val targetZoom = (map.cameraPosition.zoom + cmd.zoomDelta).coerceIn(5.0, 21.0)
+            val targetZoom = (map.cameraPosition.zoom + cmd.zoomDelta).coerceIn(minZ, maxZ)
             map.animateCamera(CameraUpdateFactory.zoomTo(targetZoom), 220)
         } else if (cmd.latitude != null && cmd.longitude != null) {
-            val target = LatLng(cmd.latitude, cmd.longitude)
-            val update = if (cmd.zoom != null) {
-                CameraUpdateFactory.newLatLngZoom(target, cmd.zoom)
+            val clampedLat = latestViewportBounds?.let { cmd.latitude.coerceIn(it.minLat, it.maxLat) } ?: cmd.latitude
+            val clampedLng = latestViewportBounds?.let { cmd.longitude.coerceIn(it.minLng, it.maxLng) } ?: cmd.longitude
+            val target = LatLng(clampedLat, clampedLng)
+            val targetZoom = cmd.zoom?.coerceIn(minZ, maxZ)
+            val update = if (targetZoom != null) {
+                CameraUpdateFactory.newLatLngZoom(target, targetZoom)
             } else {
                 CameraUpdateFactory.newLatLng(target)
             }
@@ -272,9 +330,11 @@ fun MapLibreCanvas(
                         vScroll = event.getAxisValue(android.view.MotionEvent.AXIS_SCROLL)
                     }
                     if (vScroll != 0f) {
+                        val minZ = latestViewportBounds?.minZoom ?: 8.3
+                        val maxZ = latestViewportBounds?.maxZoom ?: 20.0
                         val currentZoom = map.cameraPosition.zoom
                         val delta = (vScroll * 0.75).coerceIn(-2.0, 2.0)
-                        val targetZoom = (currentZoom + delta).coerceIn(5.0, 21.0)
+                        val targetZoom = (currentZoom + delta).coerceIn(minZ, maxZ)
                         val clampedDelta = targetZoom - currentZoom
                         val focus = android.graphics.Point(
                             kotlin.math.round(event.x).toInt(),
@@ -287,6 +347,9 @@ fun MapLibreCanvas(
                 false
             }
             mapView.getMapAsync { map ->
+                val bounds = latestViewportBounds
+                val minZ = bounds?.minZoom ?: 8.3
+                val maxZ = bounds?.maxZoom ?: 20.0
                 map.uiSettings.apply {
                     isAttributionEnabled = false
                     isLogoEnabled = false
@@ -298,11 +361,22 @@ fun MapLibreCanvas(
                     isRotateGesturesEnabled = true
                     isTiltGesturesEnabled = true
                 }
-                map.setMinZoomPreference(5.0)
-                map.setMaxZoomPreference(21.0)
+                map.setMinZoomPreference(minZ)
+                map.setMaxZoomPreference(maxZ)
+                if (bounds != null) {
+                    map.setLatLngBoundsForCameraTarget(
+                        LatLngBounds.Builder()
+                            .include(LatLng(bounds.minLat, bounds.minLng))
+                            .include(LatLng(bounds.maxLat, bounds.maxLng))
+                            .build()
+                    )
+                }
+                val startLat = bounds?.let { initialLat.coerceIn(it.minLat, it.maxLat) } ?: initialLat
+                val startLng = bounds?.let { initialLng.coerceIn(it.minLng, it.maxLng) } ?: initialLng
+                val startZoom = initialZoom.coerceIn(minZ, maxZ)
                 map.cameraPosition = CameraPosition.Builder()
-                    .target(LatLng(initialLat, initialLng))
-                    .zoom(initialZoom)
+                    .target(LatLng(startLat, startLng))
+                    .zoom(startZoom)
                     .build()
 
                 map.addOnMapClickListener { latLng ->
@@ -477,11 +551,13 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
 
     if (style.getLayer(LayerIds.LYR_REPAIR_SUSPECT) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_REPAIR_SUSPECT, LayerIds.SRC_REPAIR_POINTS).withProperties(
-                circleColor("#FFB300"),
-                circleRadius(Expression.get("suspectRadius")),
-                circleOpacity(Expression.get("suspectOpacity"))
-            )
+            CircleLayer(LayerIds.LYR_REPAIR_SUSPECT, LayerIds.SRC_REPAIR_POINTS)
+                .withFilter(Expression.eq(Expression.get("isSuspect"), Expression.literal(true)))
+                .withProperties(
+                    circleColor("#FFB300"),
+                    circleRadius(12f),
+                    circleOpacity(0f)
+                )
         )
     }
 
@@ -551,8 +627,8 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         style.addLayer(
             CircleLayer(LayerIds.LYR_TAIL_HALO, LayerIds.SRC_TAIL_HALO).withProperties(
                 circleColor("#00E5FF"),
-                circleRadius(Expression.get("radius")),
-                circleOpacity(Expression.get("opacity"))
+                circleRadius(10f),
+                circleOpacity(0f)
             )
         )
     }
@@ -583,8 +659,8 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         style.addLayer(
             CircleLayer(LayerIds.LYR_OTDR_HALO, LayerIds.SRC_OTDR_FAULT).withProperties(
                 circleColor("#FF3D57"),
-                circleRadius(Expression.get("haloRadius")),
-                circleOpacity(Expression.get("haloOpacity"))
+                circleRadius(12f),
+                circleOpacity(0f)
             )
         )
     }
@@ -638,10 +714,33 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
     }
 }
 
+private fun updatePulseLayers(
+    style: Style,
+    pulseProgress: Float,
+    data: MapRenderData
+) {
+    val tailActive = data.isDrawingMode && data.activeDraftVertices.isNotEmpty()
+    style.getLayerAs<CircleLayer>(LayerIds.LYR_TAIL_HALO)?.setProperties(
+        circleRadius(10f + 12f * pulseProgress),
+        circleOpacity(if (tailActive) (1f - pulseProgress) * 0.75f else 0f)
+    )
+
+    val otdrActive = data.otdrFaultPoint != null
+    style.getLayerAs<CircleLayer>(LayerIds.LYR_OTDR_HALO)?.setProperties(
+        circleRadius(12f + 18f * pulseProgress),
+        circleOpacity(if (otdrActive) (1f - pulseProgress) * 0.8f else 0f)
+    )
+
+    val suspectActive = data.otdrFaultPoint != null && data.otdrSuspectRepairUuids.isNotEmpty()
+    style.getLayerAs<CircleLayer>(LayerIds.LYR_REPAIR_SUSPECT)?.setProperties(
+        circleRadius(12f + 7f * pulseProgress),
+        circleOpacity(if (suspectActive) (1f - pulseProgress) * 0.7f else 0f)
+    )
+}
+
 private fun pushRenderDataToStyle(
     style: Style,
-    data: MapRenderData,
-    pulseProgress: Float
+    data: MapRenderData
 ) {
     val selectedId = data.selectedRouteUuid
     val mutedGray = "#9E9E9E"
@@ -795,8 +894,7 @@ private fun pushRenderDataToStyle(
                     }
                 )
                 addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
-                addNumberProperty("suspectRadius", if (isSuspect) 12f + 7f * pulseProgress else 0f)
-                addNumberProperty("suspectOpacity", if (isSuspect) (1f - pulseProgress) * 0.7f else 0f)
+                addBooleanProperty("isSuspect", isSuspect)
             }
         )
     }
@@ -867,12 +965,7 @@ private fun pushRenderDataToStyle(
 
     val tailHaloFeatures = if (data.isDrawingMode && draftVerts.isNotEmpty()) {
         val tail = draftVerts.last()
-        listOf(
-            Feature.fromGeometry(Point.fromLngLat(tail.longitude, tail.latitude)).apply {
-                addNumberProperty("radius", 10f + 12f * pulseProgress)
-                addNumberProperty("opacity", (1f - pulseProgress) * 0.75f)
-            }
-        )
+        listOf(Feature.fromGeometry(Point.fromLngLat(tail.longitude, tail.latitude)))
     } else emptyList()
 
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_DRAFT_LINE)
@@ -905,10 +998,7 @@ private fun pushRenderDataToStyle(
         listOf(
             Feature.fromGeometry(
                 Point.fromLngLat(data.otdrFaultPoint.longitude, data.otdrFaultPoint.latitude)
-            ).apply {
-                addNumberProperty("haloRadius", 12f + 18f * pulseProgress)
-                addNumberProperty("haloOpacity", (1f - pulseProgress) * 0.8f)
-            }
+            )
         )
     } else emptyList()
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_OTDR_FAULT)
