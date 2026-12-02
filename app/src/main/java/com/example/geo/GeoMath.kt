@@ -79,6 +79,116 @@ object GeoMath {
         return opticalMeters / divisor
     }
 
+    data class LoopMarker(
+        val label: String,
+        val chainageMeters: Double,
+        val loopMeters: Double
+    )
+
+    data class OtdrFaultResolution(
+        val targetPhysicalMetersFromStart: Double,
+        val totalRouteOpticalMeters: Double,
+        val passedLoopMeters: Double,
+        val insideLoopLabel: String?,
+        val offsetInsideLoopMeters: Double
+    )
+
+    fun totalOpticalWithLoopsMeters(
+        physicalMeters: Double,
+        slackPercent: Double,
+        loops: List<LoopMarker>
+    ): Double {
+        val baseOptical = physicalToOpticalMeters(physicalMeters.coerceAtLeast(0.0), slackPercent)
+        val extraLoopMeters = loops.sumOf { it.loopMeters.coerceAtLeast(0.0) }
+        return baseOptical + extraLoopMeters
+    }
+
+    /**
+     * Resolves an OTDR optical distance into an exact physical chainage along a route,
+     * piecewise-accounting for every Service Loop pin coil encountered along the shot direction.
+     *
+     * @param directionSign +1 when shooting forward toward end of route, -1 when shooting backward toward start.
+     */
+    fun resolveOtdrTargetWithLoops(
+        totalPhysicalMeters: Double,
+        slackPercent: Double,
+        originChainageMeters: Double,
+        directionSign: Int,
+        otdrOpticalMeters: Double,
+        loops: List<LoopMarker>
+    ): OtdrFaultResolution {
+        val safeTotal = totalPhysicalMeters.coerceAtLeast(0.0)
+        val factor = (1.0 + slackPercent / 100.0).coerceAtLeast(0.01)
+        val safeOrigin = originChainageMeters.coerceIn(0.0, safeTotal)
+        val safeOptical = otdrOpticalMeters.coerceAtLeast(0.0)
+        val totalOptical = totalOpticalWithLoopsMeters(safeTotal, slackPercent, loops)
+
+        val dir = if (directionSign >= 0) 1 else -1
+        val orderedLoops = if (dir > 0) {
+            loops
+                .filter { it.loopMeters > 0.0 }
+                .map { it.copy(chainageMeters = it.chainageMeters.coerceIn(0.0, safeTotal)) }
+                .filter {
+                    if (safeOrigin <= 0.01) it.chainageMeters >= 0.0
+                    else it.chainageMeters > safeOrigin + 0.01
+                }
+                .sortedBy { it.chainageMeters }
+        } else {
+            loops
+                .filter { it.loopMeters > 0.0 }
+                .map { it.copy(chainageMeters = it.chainageMeters.coerceIn(0.0, safeTotal)) }
+                .filter {
+                    if (safeOrigin >= safeTotal - 0.01) it.chainageMeters <= safeTotal
+                    else it.chainageMeters < safeOrigin - 0.01
+                }
+                .sortedByDescending { it.chainageMeters }
+        }
+
+        var remainingOptical = safeOptical
+        var currentPhysical = safeOrigin
+        var passedLoopMeters = 0.0
+
+        for (loop in orderedLoops) {
+            val spanPhysical = abs(loop.chainageMeters - currentPhysical)
+            val spanOptical = spanPhysical * factor
+            if (remainingOptical <= spanOptical + 1e-6) {
+                val physicalDelta = remainingOptical / factor
+                val target = (currentPhysical + dir * physicalDelta).coerceIn(0.0, safeTotal)
+                return OtdrFaultResolution(
+                    targetPhysicalMetersFromStart = target,
+                    totalRouteOpticalMeters = totalOptical,
+                    passedLoopMeters = passedLoopMeters,
+                    insideLoopLabel = null,
+                    offsetInsideLoopMeters = 0.0
+                )
+            }
+            remainingOptical -= spanOptical
+            currentPhysical = loop.chainageMeters
+
+            if (remainingOptical <= loop.loopMeters + 1e-6) {
+                return OtdrFaultResolution(
+                    targetPhysicalMetersFromStart = loop.chainageMeters.coerceIn(0.0, safeTotal),
+                    totalRouteOpticalMeters = totalOptical,
+                    passedLoopMeters = passedLoopMeters + remainingOptical,
+                    insideLoopLabel = loop.label,
+                    offsetInsideLoopMeters = remainingOptical
+                )
+            }
+            remainingOptical -= loop.loopMeters
+            passedLoopMeters += loop.loopMeters
+        }
+
+        val finalDelta = remainingOptical / factor
+        val finalTarget = (currentPhysical + dir * finalDelta).coerceIn(0.0, safeTotal)
+        return OtdrFaultResolution(
+            targetPhysicalMetersFromStart = finalTarget,
+            totalRouteOpticalMeters = totalOptical,
+            passedLoopMeters = passedLoopMeters,
+            insideLoopLabel = null,
+            offsetInsideLoopMeters = 0.0
+        )
+    }
+
     fun bearingDegrees(a: LatLngPoint, b: LatLngPoint): Double {
         val lat1 = Math.toRadians(a.latitude)
         val lat2 = Math.toRadians(b.latitude)

@@ -190,4 +190,111 @@ class ExampleRobolectricTest {
         repo.setSoundEffectsEnabled(true)
         assertTrue(repo.settingsFlow.first().soundEffectsEnabled)
     }
+
+    @Test
+    fun `deleting a fiber route cascades soft delete to its pins and repair logs`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(
+            context,
+            com.example.data.db.AppDatabase::class.java
+        ).allowMainThreadQueries().build()
+        try {
+            val repo = com.example.data.db.FiberPlantRepository(db.fiberDao())
+            val r1 = com.example.data.db.FiberRouteEntity(
+                uuid = "route-a",
+                name = "Route A",
+                coreCount = "24C",
+                colorHex = "#00E5FF",
+                slackPercent = 3.0,
+                totalPhysicalMeters = 500.0,
+                updatedAt = 100L,
+                updatedBy = "Tech1"
+            )
+            val r2 = r1.copy(uuid = "route-b", name = "Route B")
+            repo.saveRoute(
+                r1,
+                listOf(
+                    com.example.data.db.FiberVertexEntity("v1", "route-a", 0, 8.5, 125.9),
+                    com.example.data.db.FiberVertexEntity("v2", "route-a", 1, 8.504, 125.9)
+                )
+            )
+            repo.saveRoute(
+                r2,
+                listOf(
+                    com.example.data.db.FiberVertexEntity("v3", "route-b", 0, 8.51, 125.91),
+                    com.example.data.db.FiberVertexEntity("v4", "route-b", 1, 8.514, 125.91)
+                )
+            )
+
+            repo.upsertPin(
+                com.example.data.db.AssetPinEntity(
+                    uuid = "pin-loop-a",
+                    routeUuid = "route-a",
+                    assetType = com.example.data.db.AssetType.SLACK_COIL.name,
+                    label = "LOOP-01",
+                    chainageMeters = 200.0,
+                    latitude = 8.502,
+                    longitude = 125.9,
+                    notes = "30m service coil",
+                    updatedAt = 100L,
+                    updatedBy = "Tech1",
+                    loopMeters = 30.0
+                )
+            )
+            repo.upsertPin(
+                com.example.data.db.AssetPinEntity(
+                    uuid = "pin-b",
+                    routeUuid = "route-b",
+                    assetType = com.example.data.db.AssetType.NAP.name,
+                    label = "NAP-01",
+                    chainageMeters = 120.0,
+                    latitude = 8.511,
+                    longitude = 125.91,
+                    notes = "Keep alive",
+                    updatedAt = 100L,
+                    updatedBy = "Tech1"
+                )
+            )
+            repo.upsertRepair(
+                com.example.data.db.RepairLogEntity(
+                    uuid = "rep-a",
+                    routeUuid = "route-a",
+                    repairType = com.example.data.db.RepairType.POINT_SPLICE.name,
+                    startChainageMeters = 250.0,
+                    endChainageMeters = null,
+                    startLat = 8.5025,
+                    startLng = 125.9,
+                    endLat = null,
+                    endLng = null,
+                    cause = "Tree/Branch",
+                    hardwareUsed = "Dome Closure",
+                    otdrLossDb = 0.12,
+                    notes = "",
+                    repairedAt = 100L,
+                    repairedBy = "Tech1",
+                    updatedAt = 100L
+                )
+            )
+
+            val beforeRoutes = repo.activeRoutesWithDetails.first()
+            val detailsA = beforeRoutes.first { it.route.uuid == "route-a" }
+            assertEquals(30.0, detailsA.totalLoopMeters, 0.01)
+            assertEquals(1, detailsA.linkedPinCount)
+
+            repo.softDeleteRoute("route-a", "Tech2")
+
+            val afterRoutes = repo.activeRoutesWithDetails.first()
+            assertEquals(1, afterRoutes.size)
+            assertEquals("route-b", afterRoutes.first().route.uuid)
+
+            val afterPins = repo.activePins.first()
+            assertEquals(1, afterPins.size)
+            assertEquals("pin-b", afterPins.first().uuid)
+
+            val afterRepairs = repo.activeRepairs.first()
+            assertTrue(afterRepairs.isEmpty())
+        } finally {
+            db.close()
+        }
+    }
 }

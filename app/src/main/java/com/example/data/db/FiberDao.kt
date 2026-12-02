@@ -92,6 +92,19 @@ interface FiberDao {
     @Query("UPDATE fiber_routes SET isDeleted = 1, updatedAt = :updatedAt, updatedBy = :updatedBy WHERE uuid = :uuid")
     suspend fun softDeleteRoute(uuid: String, updatedAt: Long, updatedBy: String)
 
+    @Query("UPDATE asset_pins SET isDeleted = 1, updatedAt = :updatedAt, updatedBy = :updatedBy WHERE routeUuid = :routeUuid AND isDeleted = 0")
+    suspend fun softDeletePinsForRoute(routeUuid: String, updatedAt: Long, updatedBy: String)
+
+    @Query("UPDATE repair_logs SET isDeleted = 1, updatedAt = :updatedAt, repairedBy = :updatedBy WHERE routeUuid = :routeUuid AND isDeleted = 0")
+    suspend fun softDeleteRepairsForRoute(routeUuid: String, updatedAt: Long, updatedBy: String)
+
+    @Transaction
+    suspend fun softDeleteRouteCascade(routeUuid: String, updatedAt: Long, updatedBy: String) {
+        softDeleteRoute(routeUuid, updatedAt, updatedBy)
+        softDeletePinsForRoute(routeUuid, updatedAt, updatedBy)
+        softDeleteRepairsForRoute(routeUuid, updatedAt, updatedBy)
+    }
+
     @Query("UPDATE asset_pins SET isDeleted = 1, updatedAt = :updatedAt, updatedBy = :updatedBy WHERE uuid = :uuid")
     suspend fun softDeletePin(uuid: String, updatedAt: Long, updatedBy: String)
 

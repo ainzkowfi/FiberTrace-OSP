@@ -266,15 +266,53 @@ fun QrScannerDialog(
 
     BackHandler(onBack = onDismiss)
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("qr_scanner_dialog")
     ) {
+        // Top Header Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color.White.copy(alpha = 0.12f)
+            ) {
+                Text(
+                    text = "Scan Static or Animated QR",
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .testTag("close_scanner_button")
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
+            }
+        }
+
+        // Flexible Camera Viewport (never pushes footer off-screen)
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .testTag("qr_scanner_dialog")
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0xFF0E141F))
         ) {
             if (hasCameraPermission) {
                 val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -339,6 +377,25 @@ fun QrScannerDialog(
                         previewView
                     }
                 )
+
+                // Viewfinder framing guide
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(210.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color.Transparent)
+                ) {
+                    Surface(
+                        color = Color.Transparent,
+                        shape = RoundedCornerShape(20.dp),
+                        border = androidx.compose.foundation.BorderStroke(
+                            2.5.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        ),
+                        modifier = Modifier.fillMaxSize()
+                    ) {}
+                }
             } else {
                 Column(
                     modifier = Modifier
@@ -357,98 +414,66 @@ fun QrScannerDialog(
                     }
                 }
             }
+        }
 
-            // Top Bar
+        Spacer(Modifier.height(10.dp))
+
+        // Dedicated Anchored Bottom Progress Ring & File Fallback Bar
+        Surface(
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color.Black.copy(alpha = 0.72f)
-                ) {
-                    Text(
-                        text = "Scan Static or Animated QR",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(58.dp)) {
+                    CircularProgressIndicator(
+                        progress = { scanProgress.progressFraction },
+                        modifier = Modifier.fillMaxSize(),
+                        strokeWidth = 5.5.dp
                     )
+                    val pct = (scanProgress.progressFraction * 100).toInt()
+                    Text("$pct%", style = TabularMonoSmall)
                 }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.72f))
-                        .testTag("close_scanner_button")
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
-                }
-            }
-
-            // Bottom Progress Ring & File Fallback
-            Surface(
-                shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(64.dp)) {
-                        CircularProgressIndicator(
-                            progress = { scanProgress.progressFraction },
-                            modifier = Modifier.fillMaxSize(),
-                            strokeWidth = 6.dp
-                        )
-                        val pct = (scanProgress.progressFraction * 100).toInt()
-                        Text("$pct%", style = TabularMonoSmall)
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            if (scanProgress.totalCount > 1) {
-                                "Captured ${scanProgress.receivedCount} / ${scanProgress.totalCount} frames"
-                            } else {
-                                "Point camera at teammate's QR"
-                            },
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        if (scanProgress.errorMessage != null) {
-                            Text(
-                                scanProgress.errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (scanProgress.totalCount > 1) {
+                            "Captured ${scanProgress.receivedCount} / ${scanProgress.totalCount} frames"
                         } else {
-                            Text(
-                                "Frames assemble in any order",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                            "Point camera at teammate's QR"
+                        },
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    if (scanProgress.errorMessage != null) {
+                        Text(
+                            scanProgress.errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else {
+                        Text(
+                            "Or import a .wisp sync bundle below",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    OutlinedButton(
-                        onClick = onImportFileClick,
-                        modifier = Modifier
-                            .height(52.dp)
-                            .testTag("import_wisp_file_button")
-                    ) {
-                        Icon(Icons.Default.FileDownload, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(".wisp")
-                    }
+                }
+                OutlinedButton(
+                    onClick = onImportFileClick,
+                    modifier = Modifier
+                        .height(52.dp)
+                        .testTag("import_wisp_file_button")
+                ) {
+                    Icon(Icons.Default.FileDownload, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(".wisp")
                 }
             }
         }

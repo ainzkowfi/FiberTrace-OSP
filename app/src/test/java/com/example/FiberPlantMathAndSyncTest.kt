@@ -188,4 +188,65 @@ class FiberPlantMathAndSyncTest {
         assertEquals(1, decoded.pins.size)
         assertEquals(1, decoded.repairs.size)
     }
+
+    @Test
+    fun otdrResolveAccountsForServiceLoopPinsAndReverseDirection() {
+        // 1000m physical line, 0% sag, with a 30m loop at 300m and a 20m loop at 700m
+        val loops = listOf(
+            GeoMath.LoopMarker("LOOP-1", chainageMeters = 300.0, loopMeters = 30.0),
+            GeoMath.LoopMarker("LOOP-2", chainageMeters = 700.0, loopMeters = 20.0)
+        )
+        assertEquals(1050.0, GeoMath.totalOpticalWithLoopsMeters(1000.0, 0.0, loops), 0.01)
+
+        // Fault before LOOP-1 (200m optical == 200m physical)
+        val beforeFirst = GeoMath.resolveOtdrTargetWithLoops(
+            totalPhysicalMeters = 1000.0,
+            slackPercent = 0.0,
+            originChainageMeters = 0.0,
+            directionSign = 1,
+            otdrOpticalMeters = 200.0,
+            loops = loops
+        )
+        assertEquals(200.0, beforeFirst.targetPhysicalMetersFromStart, 0.01)
+        assertEquals(0.0, beforeFirst.passedLoopMeters, 0.01)
+        assertEquals(null, beforeFirst.insideLoopLabel)
+
+        // Fault inside LOOP-1 (315m optical -> 15m into LOOP-1 at 300m physical)
+        val insideFirst = GeoMath.resolveOtdrTargetWithLoops(
+            totalPhysicalMeters = 1000.0,
+            slackPercent = 0.0,
+            originChainageMeters = 0.0,
+            directionSign = 1,
+            otdrOpticalMeters = 315.0,
+            loops = loops
+        )
+        assertEquals(300.0, insideFirst.targetPhysicalMetersFromStart, 0.01)
+        assertEquals("LOOP-1", insideFirst.insideLoopLabel)
+        assertEquals(15.0, insideFirst.offsetInsideLoopMeters, 0.01)
+
+        // Fault past both loops (850m optical -> minus 30m minus 20m = 800m physical)
+        val afterBoth = GeoMath.resolveOtdrTargetWithLoops(
+            totalPhysicalMeters = 1000.0,
+            slackPercent = 0.0,
+            originChainageMeters = 0.0,
+            directionSign = 1,
+            otdrOpticalMeters = 850.0,
+            loops = loops
+        )
+        assertEquals(800.0, afterBoth.targetPhysicalMetersFromStart, 0.01)
+        assertEquals(50.0, afterBoth.passedLoopMeters, 0.01)
+        assertEquals(null, afterBoth.insideLoopLabel)
+
+        // Reverse shot (END -> START) at 400m optical from 1000m passes LOOP-2 (20m) at 700m -> lands at 620m
+        val reverseShot = GeoMath.resolveOtdrTargetWithLoops(
+            totalPhysicalMeters = 1000.0,
+            slackPercent = 0.0,
+            originChainageMeters = 1000.0,
+            directionSign = -1,
+            otdrOpticalMeters = 400.0,
+            loops = loops
+        )
+        assertEquals(620.0, reverseShot.targetPhysicalMetersFromStart, 0.01)
+        assertEquals(20.0, reverseShot.passedLoopMeters, 0.01)
+    }
 }

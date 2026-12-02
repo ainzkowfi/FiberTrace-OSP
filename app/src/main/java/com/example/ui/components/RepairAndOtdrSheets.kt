@@ -218,7 +218,7 @@ fun RepairLogSheet(
             OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it },
-                label = { Text("Field Notes (Pole #, Slack Left, Core Colors)") },
+                label = { Text("Field Notes (Pole #, Loop Left, Core Colors)") },
                 minLines = 2,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -376,7 +376,29 @@ fun OtdrSetupSheet(
                     }
                 }
 
-                Text("3. OTDR Distance & Slack Calibration", style = MaterialTheme.typography.titleSmall)
+                val routeLoops = remember(selectedRoute, pins) {
+                    pins.filter {
+                        it.routeUuid == selectedRoute?.route?.uuid &&
+                            it.assetType == com.example.data.db.AssetType.SLACK_COIL.name &&
+                            it.loopMeters > 0.0
+                    }
+                }
+                Text("3. OTDR Distance & Loop Calibration", style = MaterialTheme.typography.titleSmall)
+                if (routeLoops.isNotEmpty()) {
+                    val sumLoops = routeLoops.sumOf { it.loopMeters }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Compensating ${routeLoops.size} Loop pin(s) totaling +${GeoMath.formatCompactMeters(sumLoops)} along this line.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -411,7 +433,7 @@ fun OtdrSetupSheet(
                     OutlinedTextField(
                         value = slackInput,
                         onValueChange = { slackInput = it },
-                        label = { Text("Slack (%)") },
+                        label = { Text("Loop / Sag (%)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier

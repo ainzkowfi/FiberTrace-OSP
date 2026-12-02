@@ -179,8 +179,11 @@ fun PlantManagerSheet(
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(r.name, style = MaterialTheme.typography.titleMedium)
+                                            val loopSuffix = if (details.totalLoopMeters > 0.0) {
+                                                " + ${GeoMath.formatCompactMeters(details.totalLoopMeters)} loops"
+                                            } else ""
                                             Text(
-                                                "${r.coreCount} • ${GeoMath.formatCompactMeters(r.totalPhysicalMeters)} (+${r.slackPercent}%)",
+                                                "${r.coreCount} • ${GeoMath.formatCompactMeters(r.totalPhysicalMeters)} (+${r.slackPercent}%)$loopSuffix",
                                                 style = TabularMonoSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -264,14 +267,18 @@ fun PlantManagerSheet(
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        val assetEnum = com.example.data.db.AssetType.entries.find { it.name == pin.assetType }
                                         Badge(containerColor = MaterialTheme.colorScheme.primary) {
-                                            Text(pin.assetType.take(4))
+                                            Text(assetEnum?.shortCode ?: pin.assetType.take(4))
                                         }
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(pin.label, style = MaterialTheme.typography.titleMedium)
+                                            val coilText = if (pin.loopMeters > 0.0) {
+                                                "+${GeoMath.formatCompactMeters(pin.loopMeters)} loop • "
+                                            } else ""
                                             Text(
-                                                "@ ${GeoMath.formatCompactMeters(pin.chainageMeters)} • ${pin.notes.ifBlank { "No notes" }}",
+                                                "$coilText@ ${GeoMath.formatCompactMeters(pin.chainageMeters)} • ${pin.notes.ifBlank { "No notes" }}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )

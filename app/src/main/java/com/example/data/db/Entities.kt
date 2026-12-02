@@ -11,7 +11,7 @@ enum class AssetType(val label: String, val shortCode: String) {
     NAP("NAP / Splitter", "NAP"),
     SPLICE_CLOSURE("Splice Closure", "SC"),
     POLE("Utility Pole", "POLE"),
-    SLACK_COIL("Slack Coil", "COIL")
+    SLACK_COIL("Service Loop", "LOOP")
 }
 
 enum class RepairType(val label: String) {
@@ -80,7 +80,8 @@ data class AssetPinEntity(
     val isVisible: Boolean = true,
     val updatedAt: Long,
     val updatedBy: String,
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val loopMeters: Double = 0.0
 )
 
 @JsonClass(generateAdapter = true)
@@ -120,5 +121,7 @@ data class RepairLogEntity(
 data class FiberRouteWithDetails(
     val route: FiberRouteEntity,
     val vertices: List<FiberVertexEntity>,
-    val repairCount: Int
+    val repairCount: Int,
+    val totalLoopMeters: Double = 0.0,
+    val linkedPinCount: Int = 0
 )

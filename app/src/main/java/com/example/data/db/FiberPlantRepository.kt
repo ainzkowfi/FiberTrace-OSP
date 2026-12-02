@@ -8,15 +8,23 @@ class FiberPlantRepository(private val dao: FiberDao) {
     val activeRoutesWithDetails: Flow<List<FiberRouteWithDetails>> = combine(
         dao.observeActiveRoutes(),
         dao.observeAllVertices(),
+        dao.observeActivePins(),
         dao.observeActiveRepairs()
-    ) { routes, allVertices, repairs ->
+    ) { routes, allVertices, pins, repairs ->
         val verticesByRoute = allVertices.groupBy { it.routeUuid }
+        val pinsByRoute = pins.filter { !it.routeUuid.isNullOrBlank() }.groupBy { it.routeUuid!! }
         val repairsByRoute = repairs.groupingBy { it.routeUuid }.eachCount()
         routes.map { route ->
+            val routePins = pinsByRoute[route.uuid].orEmpty()
+            val loopSum = routePins
+                .filter { it.assetType == AssetType.SLACK_COIL.name }
+                .sumOf { it.loopMeters.coerceAtLeast(0.0) }
             FiberRouteWithDetails(
                 route = route,
                 vertices = (verticesByRoute[route.uuid] ?: emptyList()).sortedBy { it.orderIndex },
-                repairCount = repairsByRoute[route.uuid] ?: 0
+                repairCount = repairsByRoute[route.uuid] ?: 0,
+                totalLoopMeters = loopSum,
+                linkedPinCount = routePins.size
             )
         }
     }
@@ -71,7 +79,7 @@ class FiberPlantRepository(private val dao: FiberDao) {
     }
 
     suspend fun softDeleteRoute(uuid: String, updatedBy: String) {
-        dao.softDeleteRoute(uuid, System.currentTimeMillis(), updatedBy)
+        dao.softDeleteRouteCascade(uuid, System.currentTimeMillis(), updatedBy)
     }
 
     suspend fun softDeletePin(uuid: String, updatedBy: String) {

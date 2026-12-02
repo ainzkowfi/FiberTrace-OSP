@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -99,5 +101,32 @@ fun RollingOdometerText(
             color = color,
             maxLines = 1
         )
+    }
+}
+
+@Composable
+fun SmoothDialogEntrance(
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val anim = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        anim.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = 200,
+                easing = androidx.compose.animation.core.FastOutSlowInEasing
+            )
+        )
+    }
+    Box(
+        modifier = modifier.graphicsLayer {
+            alpha = anim.value
+            val s = 0.93f + 0.07f * anim.value
+            scaleX = s
+            scaleY = s
+        }
+    ) {
+        content()
     }
 }

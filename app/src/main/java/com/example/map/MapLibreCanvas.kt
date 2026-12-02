@@ -816,9 +816,14 @@ private fun pushRenderDataToStyle(
             pin.assetType == "SLACK_COIL" -> "#9D4EDD"
             else -> "#38BDF8"
         }
+        val displayLabel = if (pin.assetType == "SLACK_COIL" && pin.loopMeters > 0.0) {
+            "${pin.label} (+${GeoMath.formatCompactMeters(pin.loopMeters)})"
+        } else {
+            pin.label
+        }
         Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude)).apply {
             addStringProperty("color", pinColor)
-            addStringProperty("label", pin.label)
+            addStringProperty("label", displayLabel)
             addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
         }
     }
@@ -846,7 +851,8 @@ private fun pushRenderDataToStyle(
             else -> data.activeDraftColorHex ?: "#00E5FF"
         }
         val radius = when {
-            isEditSelected -> 9.5f
+            isEditSelected -> 11f
+            data.isEditRouteMode -> 7.5f
             isTail -> 8.5f
             else -> 6f
         }
@@ -856,18 +862,8 @@ private fun pushRenderDataToStyle(
         }
     }
 
-    val midpointFeatures = if (data.isEditRouteMode && draftVerts.size >= 2) {
-        (0 until draftVerts.lastIndex).map { i ->
-            val a = draftVerts[i]
-            val b = draftVerts[i + 1]
-            Feature.fromGeometry(
-                Point.fromLngLat(
-                    (a.longitude + b.longitude) / 2.0,
-                    (a.latitude + b.latitude) / 2.0
-                )
-            )
-        }
-    } else emptyList()
+    // Never auto-generate midpoint dots in Edit Route mode — strictly user-placed dots only
+    val midpointFeatures = emptyList<Feature>()
 
     val tailHaloFeatures = if (data.isDrawingMode && draftVerts.isNotEmpty()) {
         val tail = draftVerts.last()
