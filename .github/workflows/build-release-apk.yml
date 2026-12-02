@@ -59,16 +59,40 @@ jobs:
       - name: Prepare release keystore
         if: steps.variant.outputs.build_type == 'release'
         env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::error::Missing release signing secrets. Configure KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Repository Secrets."
-            exit 1
+          KEYSTORE_PATH="${{ github.workspace }}/my-upload-key.jks"
+          if [ -n "$SECRET_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_ALIAS" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "$SECRET_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            {
+              echo "STORE_FILE=$KEYSTORE_PATH"
+              echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD"
+              echo "KEY_ALIAS=$SECRET_KEY_ALIAS"
+              echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Signed with repository release keystore secrets." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Release signing secrets (KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) are not configured. Generating a temporary CI keystore so the Release APK is signed and installable."
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "fibertrace_ci" \
+              -alias "upload" \
+              -keypass "fibertrace_ci" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=FiberTrace-OSP,O=ainzkowfi,C=PH"
+            {
+              echo "STORE_FILE=$KEYSTORE_PATH"
+              echo "STORE_PASSWORD=fibertrace_ci"
+              echo "KEY_ALIAS=upload"
+              echo "KEY_PASSWORD=fibertrace_ci"
+            } >> "$GITHUB_ENV"
+            echo "⚠️ Signed with a temporary CI keystore. Configure KEYSTORE_BASE64, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD in GitHub Repository Secrets for permanent release signatures." >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "$KEYSTORE_BASE64" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
 
       - name: Prepare debug keystore
         if: steps.variant.outputs.build_type == 'debug'
@@ -96,11 +120,6 @@ jobs:
 
       - name: Build Release APK
         if: steps.variant.outputs.build_type == 'release'
-        env:
-          STORE_FILE: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle :app:assembleRelease --no-daemon --stacktrace
 
       - name: Build Debug APK
