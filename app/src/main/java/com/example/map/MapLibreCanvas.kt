@@ -1,6 +1,9 @@
 package com.example.map
 
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import android.graphics.PointF
+import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -187,7 +190,7 @@ fun MapLibreCanvas(
 
     val mapView = remember {
         val options = MapLibreMapOptions.createFromAttributes(context, null).apply {
-            textureMode(true)
+            textureMode(false)
             crossSourceCollisions(false)
             setPrefetchZoomDelta(2)
         }
@@ -199,33 +202,123 @@ fun MapLibreCanvas(
         }
     }
 
-    DisposableEffect(lifecycleOwner, mapView) {
-        var destroyed = false
-        fun destroyOnce() {
-            if (!destroyed) {
-                destroyed = true
-                mapView.onDestroy()
+    val lifecycleTracker = remember(mapView) {
+        object {
+            var isStarted = false
+            var isResumed = false
+            var isDestroyed = false
+            var isAttached = false
+
+            fun handleStart() {
+                if (!isDestroyed && isAttached && !isStarted) {
+                    mapView.onStart()
+                    isStarted = true
+                }
+            }
+
+            fun handleResume() {
+                if (!isDestroyed && isAttached) {
+                    handleStart()
+                    if (!isResumed) {
+                        mapView.onResume()
+                        isResumed = true
+                    }
+                }
+            }
+
+            fun handlePause() {
+                if (!isDestroyed && isResumed) {
+                    mapView.onPause()
+                    isResumed = false
+                }
+            }
+
+            fun handleStop() {
+                if (!isDestroyed) {
+                    handlePause()
+                    if (isStarted) {
+                        mapView.onStop()
+                        isStarted = false
+                    }
+                }
+            }
+
+            fun destroyOnce() {
+                if (!isDestroyed) {
+                    handleStop()
+                    isDestroyed = true
+                    mapInstance = null
+                    styleReady = false
+                    mapView.onDestroy()
+                }
             }
         }
+    }
+
+    DisposableEffect(lifecycleOwner, mapView) {
+        val attachListener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                lifecycleTracker.isAttached = true
+                val state = lifecycleOwner.lifecycle.currentState
+                if (state.isAtLeast(Lifecycle.State.STARTED)) {
+                    lifecycleTracker.handleStart()
+                }
+                if (state.isAtLeast(Lifecycle.State.RESUMED)) {
+                    lifecycleTracker.handleResume()
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                lifecycleTracker.handleStop()
+                lifecycleTracker.isAttached = false
+            }
+        }
+        mapView.addOnAttachStateChangeListener(attachListener)
+        if (mapView.isAttachedToWindow) {
+            attachListener.onViewAttachedToWindow(mapView)
+        }
+
+        val lowMemoryCallbacks = object : ComponentCallbacks2 {
+            override fun onTrimMemory(level: Int) {
+                if (!lifecycleTracker.isDestroyed && level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+                    mapView.onLowMemory()
+                }
+            }
+
+            override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+            @Deprecated("Deprecated in Java")
+            override fun onLowMemory() {
+                if (!lifecycleTracker.isDestroyed) {
+                    mapView.onLowMemory()
+                }
+            }
+        }
+
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> if (!destroyed) mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> if (!destroyed) mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> if (!destroyed) mapView.onPause()
-                Lifecycle.Event.ON_STOP -> if (!destroyed) mapView.onStop()
-                Lifecycle.Event.ON_DESTROY -> destroyOnce()
+                Lifecycle.Event.ON_START -> lifecycleTracker.handleStart()
+                Lifecycle.Event.ON_RESUME -> lifecycleTracker.handleResume()
+                Lifecycle.Event.ON_PAUSE -> lifecycleTracker.handlePause()
+                Lifecycle.Event.ON_STOP -> lifecycleTracker.handleStop()
+                Lifecycle.Event.ON_DESTROY -> lifecycleTracker.destroyOnce()
                 else -> Unit
             }
         }
+
+        context.registerComponentCallbacks(lowMemoryCallbacks)
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            destroyOnce()
+            mapView.removeOnAttachStateChangeListener(attachListener)
+            runCatching { context.unregisterComponentCallbacks(lowMemoryCallbacks) }
+            lifecycleTracker.handleStop()
+            lifecycleTracker.isAttached = false
         }
     }
 
     // Apply style cleanly when tile URLs, glyphs URL, theme mode, or label density changes
-    LaunchedEffect(mapInstance, pmtilesHttpUrl, tilesUrlTemplate, glyphsUrlTemplate, styleMode, labelDensity) {
+    LaunchedEffect(mapInstance, pmtilesHttpUrl, tilesUrlTemplate, mapMetadata, glyphsUrlTemplate, styleMode, labelDensity) {
         val map = mapInstance ?: return@LaunchedEffect
         styleReady = false
         val styleJson = MapStyleBuilder.buildStyleJson(
@@ -404,9 +497,14 @@ fun MapLibreCanvas(
                     latestOnCameraChanged(LatLngPoint(target.latitude, target.longitude), pos.zoom)
                 }
 
-                mapInstance = map
+                if (!lifecycleTracker.isDestroyed) {
+                    mapInstance = map
+                }
             }
             mapView
+        },
+        onRelease = {
+            lifecycleTracker.destroyOnce()
         }
     )
 }

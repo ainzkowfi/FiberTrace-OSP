@@ -43,16 +43,26 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -112,6 +122,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -119,6 +130,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -452,6 +464,39 @@ fun MainMapScreen(
             accentColor = MaterialTheme.colorScheme.primary
         )
 
+        val layoutDirection = LocalLayoutDirection.current
+        val safeDrawingPadding = WindowInsets.safeDrawing.asPaddingValues()
+
+        // Subtle Material 3 gradient edge scrims so status bar & phone bottom navbar stay legible over live tiles
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .windowInsetsTopHeight(WindowInsets.statusBars)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.80f),
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.25f)
+                        )
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.25f),
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.85f)
+                        )
+                    )
+                )
+        )
+
         // TOP FLOATING AREA: Pure Read-Only Stats, Titles, Distances, Dot Counts & Notifications
         val selectedRoute = state.routes.find { it.route.uuid == state.selectedRouteUuid }
         val topCardKey: String = when (state.mode) {
@@ -472,7 +517,9 @@ fun MainMapScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .statusBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                )
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -546,8 +593,12 @@ fun MainMapScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -582,9 +633,10 @@ fun MainMapScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         FlatSpeedDialTile(
-                            label = "OTDR Fault Locate",
+                            label = "OTDR Locate",
                             icon = Icons.Default.Timeline,
-                            accentColor = AlertCrimson,
+                            containerColor = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
                             testTag = "fab_otdr_locate",
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -593,9 +645,10 @@ fun MainMapScreen(
                             }
                         )
                         FlatSpeedDialTile(
-                            label = "Log Fiber Repair",
+                            label = "Log Repair",
                             icon = Icons.Default.Build,
-                            accentColor = SignalAmber,
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                             testTag = "fab_log_repair",
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -609,9 +662,10 @@ fun MainMapScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         FlatSpeedDialTile(
-                            label = "Draw Fiber Route",
+                            label = "Draw Route",
                             icon = Icons.Default.Route,
-                            accentColor = OpticalCyan,
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                             testTag = "fab_draw_route",
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -620,9 +674,10 @@ fun MainMapScreen(
                             }
                         )
                         FlatSpeedDialTile(
-                            label = "Drop Asset Pin",
+                            label = "Drop Pin",
                             icon = Icons.Default.AddLocationAlt,
-                            accentColor = FiberEmerald,
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                             testTag = "fab_drop_pin",
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -795,35 +850,42 @@ fun MainMapScreen(
                 val estHeightPx = with(density) { (76 + bubble.candidates.size * 64).dp.toPx() }
                 val rawX = bubble.screenPoint.x - bubbleWidthPx / 2f
                 val rawY = bubble.screenPoint.y - estHeightPx - with(density) { 20.dp.toPx() }
-                val minTopPx = with(density) { 104.dp.toPx() }
+                val safeTopPx = with(density) { safeDrawingPadding.calculateTopPadding().toPx() }
+                val safeBottomPx = with(density) { safeDrawingPadding.calculateBottomPadding().toPx() }
+                val safeLeftPx = with(density) { safeDrawingPadding.calculateLeftPadding(layoutDirection).toPx() }
+                val safeRightPx = with(density) { safeDrawingPadding.calculateRightPadding(layoutDirection).toPx() }
+                val minTopPx = safeTopPx + with(density) { 74.dp.toPx() }
                 val bottomClearanceDp = if (
                     state.selectedRouteUuid != null ||
                     state.selectedPin != null ||
                     state.selectedRepair != null ||
                     fabExpanded
                 ) {
-                    250.dp
+                    240.dp
                 } else {
-                    180.dp
+                    150.dp
                 }
-                val maxTopPx = (boxHeightPx - estHeightPx - with(density) { bottomClearanceDp.toPx() })
+                val maxTopPx = (boxHeightPx - safeBottomPx - estHeightPx - with(density) { bottomClearanceDp.toPx() })
                     .coerceAtLeast(minTopPx)
-                val clampedX = rawX.coerceIn(24f, (boxWidthPx - bubbleWidthPx - 24f).coerceAtLeast(24f))
+                val minX = safeLeftPx + with(density) { 12.dp.toPx() }
+                val maxX = (boxWidthPx - safeRightPx - bubbleWidthPx - with(density) { 12.dp.toPx() })
+                    .coerceAtLeast(minX)
+                val clampedX = rawX.coerceIn(minX, maxX)
                 val clampedY = rawY.coerceIn(minTopPx, maxTopPx)
 
                 Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 10.dp,
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 6.dp,
                     shadowElevation = 10.dp,
                     modifier = Modifier
                         .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
-                        .width(276.dp)
-                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
+                        .width(284.dp)
                         .testTag("corridor_anchor_bubble")
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
@@ -837,23 +899,23 @@ fun MainMapScreen(
                             )
                             IconButton(
                                 onClick = onDismissSelection,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(36.dp)
                             ) {
-                                Icon(Icons.Default.Close, contentDescription = "Dismiss bubble")
+                                Icon(Icons.Default.Close, contentDescription = "Dismiss bubble", modifier = Modifier.size(18.dp))
                             }
                         }
                         bubble.candidates.forEach { cand ->
                             val r = cand.routeWithDetails.route
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onSelectRouteFromBubble(r.uuid) }
                                     .testTag("bubble_cable_${r.uuid}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     ColorSwatchDot(r.colorHex, size = 16.dp)
@@ -867,7 +929,10 @@ fun MainMapScreen(
                                         )
                                     }
                                     if (cand.routeWithDetails.repairCount > 0) {
-                                        Badge(containerColor = SignalAmber) {
+                                        Badge(
+                                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                        ) {
                                             Text("${cand.routeWithDetails.repairCount}R")
                                         }
                                     }
@@ -1053,25 +1118,38 @@ fun MainMapScreen(
     if (state.unsupportedSchemaVersion != null) {
         AlertDialog(
             onDismissRequest = onDismissUnsupportedSchema,
+            shape = RoundedCornerShape(28.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             icon = {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = SignalAmber
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
             },
             title = {
-                Text("Update FiberTrace-OSP First")
+                Text("Update Required")
             },
             text = {
                 Text(
-                    "The scanned sync data uses schema v${state.unsupportedSchemaVersion}, which is newer than this app supports (v${com.example.sync.QrSyncEngine.SUPPORTED_SCHEMA_VERSION}).\n\nImport was canceled so no plant records were modified. Please update FiberTrace-OSP to the latest release and scan again."
+                    "Backup uses schema v${state.unsupportedSchemaVersion} (app supports v${com.example.sync.QrSyncEngine.SUPPORTED_SCHEMA_VERSION}). Update FiberTrace-OSP to import it."
                 )
             },
             confirmButton = {
                 Button(
                     onClick = onDismissUnsupportedSchema,
-                    modifier = Modifier.testTag("dismiss_unsupported_schema_button")
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("dismiss_unsupported_schema_button")
                 ) {
                     Text("OK")
                 }
@@ -1103,12 +1181,12 @@ internal fun TopStatsBar(
     val gps = state.gpsTelemetry
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-        tonalElevation = 0.dp,
-        shadowElevation = 3.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
         modifier = modifier
             .widthIn(max = 600.dp)
             .testTag("top_stats_bar")
@@ -1116,9 +1194,9 @@ internal fun TopStatsBar(
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             val linesLabel = if (totalLineMeters > 0.0) {
                 "$routesCount ${if (routesCount == 1) "Line" else "Lines"} · ${GeoMath.formatCompactMeters(totalLineMeters)}"
@@ -1127,64 +1205,78 @@ internal fun TopStatsBar(
             }
             TopStatChip(
                 icon = Icons.Default.Route,
-                tint = MaterialTheme.colorScheme.primary,
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 text = linesLabel,
                 testTag = "stat_fiber_lines"
             )
-            TopStatDivider()
             TopStatChip(
                 icon = Icons.Default.Build,
-                tint = MaterialTheme.colorScheme.secondary,
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 text = "$repairsCount ${if (repairsCount == 1) "Repair" else "Repairs"}",
                 testTag = "stat_repairs"
             )
-            TopStatDivider()
             TopStatChip(
                 icon = Icons.Default.Place,
-                tint = MaterialTheme.colorScheme.tertiary,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 text = "$pinsCount ${if (pinsCount == 1) "Pin" else "Pins"}",
                 testTag = "stat_pins"
             )
-            TopStatDivider()
             TopStatChip(
                 icon = Icons.Default.Loop,
-                tint = MaterialTheme.colorScheme.primary,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface,
                 text = "$loopsCount ${if (loopsCount == 1) "Loop" else "Loops"}",
                 testTag = "stat_loops"
             )
-            TopStatDivider()
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            Surface(
+                shape = CircleShape,
+                color = if (gps.hasGpsFix) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                },
                 modifier = Modifier.testTag("stat_gps")
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (gps.hasGpsFix) MaterialTheme.colorScheme.tertiary
-                            else MaterialTheme.colorScheme.secondary
-                        )
-                )
-                Text(
-                    text = if (gps.hasGpsFix && gps.accuracyMeters > 0f) {
-                        "±${gps.accuracyMeters.roundToInt()}m"
-                    } else if (gps.hasGpsFix) {
-                        "GPS"
-                    } else {
-                        "No GPS"
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.5.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (gps.hasGpsFix) MaterialTheme.colorScheme.tertiary
+                                else MaterialTheme.colorScheme.secondary
+                            )
+                    )
+                    Text(
+                        text = if (gps.hasGpsFix && gps.accuracyMeters > 0f) {
+                            "±${gps.accuracyMeters.roundToInt()}m"
+                        } else if (gps.hasGpsFix) {
+                            "GPS"
+                        } else {
+                            "No GPS"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.5.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (gps.hasGpsFix) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -1193,44 +1285,42 @@ internal fun TopStatsBar(
 @Composable
 private fun TopStatChip(
     icon: ImageVector,
-    tint: Color,
+    containerColor: Color,
+    contentColor: Color,
     text: String,
     testTag: String
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor,
         modifier = Modifier.testTag(testTag)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = tint,
-            modifier = Modifier.size(13.dp)
-        )
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontFamily = JetBrainsMonoFamily,
-                fontSize = 10.5.sp,
-                lineHeight = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                fontFeatureSettings = "tnum"
-            ),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 10.5.sp,
+                    lineHeight = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = contentColor,
+                maxLines = 1
+            )
+        }
     }
-}
-
-@Composable
-private fun TopStatDivider() {
-    Box(
-        modifier = Modifier
-            .width(1.dp)
-            .height(11.dp)
-            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-    )
 }
 
 @Composable
@@ -1238,47 +1328,67 @@ private fun SemanticFeedbackBanner(
     feedback: StatusFeedback,
     onDismiss: () -> Unit
 ) {
-    val (accentColor, icon) = when (feedback.tone) {
-        FeedbackTone.SUCCESS -> FiberEmerald to Icons.Default.CheckCircle
-        FeedbackTone.DELETE -> AlertCrimson to Icons.Default.DeleteSweep
-        FeedbackTone.WARNING -> SignalAmber to Icons.Default.Warning
-        FeedbackTone.ERROR -> AlertCrimson to Icons.Default.ErrorOutline
-        FeedbackTone.INFO -> OpticalCyan to Icons.Default.Info
+    val (containerColor, contentColor, icon) = when (feedback.tone) {
+        FeedbackTone.SUCCESS -> Triple(
+            MaterialTheme.colorScheme.tertiaryContainer,
+            MaterialTheme.colorScheme.onTertiaryContainer,
+            Icons.Default.CheckCircle
+        )
+        FeedbackTone.DELETE -> Triple(
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+            Icons.Default.DeleteSweep
+        )
+        FeedbackTone.WARNING -> Triple(
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+            Icons.Default.Warning
+        )
+        FeedbackTone.ERROR -> Triple(
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+            Icons.Default.ErrorOutline
+        )
+        FeedbackTone.INFO -> Triple(
+            MaterialTheme.colorScheme.primaryContainer,
+            MaterialTheme.colorScheme.onPrimaryContainer,
+            Icons.Default.Info
+        )
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.85f)),
-        tonalElevation = 8.dp,
-        shadowElevation = 8.dp,
+        shape = RoundedCornerShape(20.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp,
         modifier = Modifier
             .widthIn(max = 560.dp)
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onDismiss)
             .testTag("status_feedback_banner")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = accentColor,
+                tint = contentColor,
                 modifier = Modifier.size(20.dp)
             )
             Text(
                 text = feedback.message,
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = contentColor,
                 modifier = Modifier.weight(1f, fill = false)
             )
             Icon(
                 imageVector = Icons.Default.Close,
                 contentDescription = "Dismiss notification",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = contentColor.copy(alpha = 0.78f),
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -1413,7 +1523,7 @@ internal fun IdleBottomHud(
         label = "fab_rotation"
     )
     val fabCorner by animateDpAsState(
-        targetValue = if (fabExpanded || isDragging) 20.dp else 32.dp,
+        targetValue = if (fabExpanded || isDragging) 28.dp else 18.dp,
         animationSpec = cornerSpring,
         label = "fab_corner"
     )
@@ -1423,36 +1533,41 @@ internal fun IdleBottomHud(
         label = "fab_drag_offset"
     )
 
-    // Unclipped cradle Box allows the centered + button (-22.dp offset) to sit boldly above the flat bar
+    // Material 3 Floating Navigation Dock + Protruding M3 FloatingActionButton
     Box(
         modifier = Modifier
             .widthIn(max = 560.dp)
             .fillMaxWidth()
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
             contentColor = MaterialTheme.colorScheme.onSurface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            tonalElevation = 0.dp,
-            shadowElevation = 4.dp,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            tonalElevation = 4.dp,
+            shadowElevation = 8.dp,
             modifier = Modifier
                 .padding(top = 22.dp)
                 .fillMaxWidth()
-                .height(64.dp)
+                .height(68.dp)
                 .testTag("idle_bottom_hud")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BottomBarIconItem(
                     icon = if (isNight) Icons.Default.WbSunny else Icons.Default.DarkMode,
                     label = "Theme",
                     contentDescription = "Toggle Day-Glare / Night Outage",
-                    tint = if (isNight) SignalAmber else MaterialTheme.colorScheme.onSurface,
+                    tint = if (isNight) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
+                    indicatorColor = if (isNight) {
+                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
+                    },
                     labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     testTag = "quick_theme_toggle",
                     onClick = onToggleStyle,
@@ -1463,23 +1578,29 @@ internal fun IdleBottomHud(
                     label = "Layers",
                     contentDescription = "Plant Manager",
                     tint = MaterialTheme.colorScheme.onSurface,
+                    indicatorColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
                     labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     testTag = "open_manager_button",
                     onClick = onOpenManager,
                     modifier = Modifier.weight(1f)
                 )
 
-                // Cradle gap reserved under the protruding center "+" action button
-                Spacer(modifier = Modifier.width(74.dp))
+                // Cradle gap reserved under the centered M3 FloatingActionButton
+                Spacer(modifier = Modifier.width(76.dp))
 
                 BottomBarIconItem(
                     icon = Icons.Default.MyLocation,
                     label = "GPS",
                     contentDescription = "Center on offline GPS",
                     tint = if (state.gpsTelemetry.hasGpsFix) {
-                        MaterialTheme.colorScheme.primary
+                        MaterialTheme.colorScheme.onPrimaryContainer
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    indicatorColor = if (state.gpsTelemetry.hasGpsFix) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
                     },
                     labelColor = if (state.gpsTelemetry.hasGpsFix) {
                         MaterialTheme.colorScheme.primary
@@ -1495,6 +1616,7 @@ internal fun IdleBottomHud(
                     label = "Settings",
                     contentDescription = "Settings & Team Sync",
                     tint = MaterialTheme.colorScheme.onSurface,
+                    indicatorColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
                     labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     testTag = "open_settings_button",
                     onClick = onOpenSettings,
@@ -1503,7 +1625,7 @@ internal fun IdleBottomHud(
             }
         }
 
-        // Protruding Flat Material 3 Center "+" Action Button (docked cradle with offset(y = (-22).dp))
+        // Protruding Material 3 Center FloatingActionButton
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -1519,11 +1641,19 @@ internal fun IdleBottomHud(
             val fabShape = RoundedCornerShape(fabCorner)
             Surface(
                 shape = fabShape,
-                color = if (fabExpanded) AlertCrimson else MaterialTheme.colorScheme.primary,
-                contentColor = if (fabExpanded) Color.White else MaterialTheme.colorScheme.onPrimary,
-                border = BorderStroke(2.5.dp, MaterialTheme.colorScheme.surface),
-                tonalElevation = 0.dp,
-                shadowElevation = if (isPressed || isHovered || isDragging) 8.dp else 5.dp,
+                color = if (fabExpanded) {
+                    MaterialTheme.colorScheme.errorContainer
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                contentColor = if (fabExpanded) {
+                    MaterialTheme.colorScheme.onErrorContainer
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                },
+                border = BorderStroke(2.dp, MaterialTheme.colorScheme.surfaceContainerLowest),
+                tonalElevation = 6.dp,
+                shadowElevation = if (isPressed || isHovered || isDragging) 10.dp else 6.dp,
                 modifier = Modifier
                     .size(64.dp)
                     .clip(fabShape)
@@ -1591,8 +1721,8 @@ internal fun IdleBottomHud(
                         text = if (fabExpanded) "Close" else "Add",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = InterFamily,
-                            fontSize = 9.5.sp,
-                            lineHeight = 10.sp,
+                            fontSize = 10.sp,
+                            lineHeight = 11.sp,
                             fontWeight = FontWeight.Bold
                         ),
                         maxLines = 1
@@ -1609,6 +1739,7 @@ private fun BottomBarIconItem(
     label: String,
     contentDescription: String,
     tint: Color,
+    indicatorColor: Color,
     labelColor: Color,
     testTag: String,
     onClick: () -> Unit,
@@ -1618,25 +1749,34 @@ private fun BottomBarIconItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .height(54.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .height(56.dp)
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 4.dp)
             .testTag(testTag)
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(modifier = Modifier.height(2.dp))
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .width(52.dp)
+                .height(28.dp)
+                .clip(CircleShape)
+                .background(indicatorColor)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = InterFamily,
-                fontSize = 10.sp,
-                lineHeight = 11.sp,
+                fontSize = 10.5.sp,
+                lineHeight = 12.sp,
                 fontWeight = FontWeight.SemiBold
             ),
             color = labelColor,
@@ -1650,7 +1790,8 @@ private fun BottomBarIconItem(
 private fun FlatSpeedDialTile(
     label: String,
     icon: ImageVector,
-    accentColor: Color,
+    containerColor: Color,
+    contentColor: Color,
     testTag: String,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -1670,17 +1811,13 @@ private fun FlatSpeedDialTile(
         label = "speed_dial_tile_scale"
     )
 
-    val shape = RoundedCornerShape(16.dp)
+    val shape = CircleShape
     Surface(
         shape = shape,
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
-            width = if (isHovered || isPressed) 1.5.dp else 1.dp,
-            color = if (isHovered || isPressed) accentColor else MaterialTheme.colorScheme.outline
-        ),
-        tonalElevation = 0.dp,
-        shadowElevation = if (isHovered || isPressed) 6.dp else 3.dp,
+        tonalElevation = 5.dp,
+        shadowElevation = if (isHovered || isPressed) 8.dp else 5.dp,
         modifier = modifier
             .graphicsLayer {
                 scaleX = scale
@@ -1701,15 +1838,15 @@ private fun FlatSpeedDialTile(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = accentColor,
-                contentColor = if (accentColor == AlertCrimson) Color.White else Color.Black,
-                modifier = Modifier.size(36.dp)
+                shape = CircleShape,
+                color = containerColor,
+                contentColor = contentColor,
+                modifier = Modifier.size(38.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(

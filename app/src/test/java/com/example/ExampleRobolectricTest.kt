@@ -166,6 +166,14 @@ class ExampleRobolectricTest {
 
             val pmtilesUrl = server.getActivePmtilesUrl()
             assertNotNull(pmtilesUrl)
+            val headConn = (URL(pmtilesUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+            }
+            assertEquals(200, headConn.responseCode)
+            assertEquals("bytes", headConn.getHeaderField("Accept-Ranges"))
+            assertEquals(meta.fileSizeBytes.toString(), headConn.getHeaderField("Content-Length"))
+            headConn.disconnect()
+
             val conn = (URL(pmtilesUrl).openConnection() as HttpURLConnection).apply {
                 setRequestProperty("Range", "bytes=0-126")
             }

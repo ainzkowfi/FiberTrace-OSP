@@ -6,16 +6,28 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -23,6 +35,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -33,10 +48,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.db.AssetPinEntity
 import com.example.data.db.FiberRouteWithDetails
 import com.example.data.db.RepairType
@@ -53,31 +70,39 @@ fun CorridorRepairPickDialog(
     onSelect: (CorridorCandidate) -> Unit,
     onDismiss: () -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
             modifier = Modifier
+                .safeDrawingPadding()
+                .padding(16.dp)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .testTag("corridor_repair_pick_dialog")
         ) {
             Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text("Which Fiber Was Repaired?", style = MaterialTheme.typography.titleLarge)
+                Text("Select Cable", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    "Multiple cables share this corridor. Pick the exact cable to snap onto:",
+                    "Multiple lines share this corridor",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 candidates.forEach { cand ->
                     val r = cand.routeWithDetails.route
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { onSelect(cand) }
                             .testTag("repair_corridor_option_${r.uuid}")
                     ) {
@@ -100,6 +125,7 @@ fun CorridorRepairPickDialog(
                 }
                 OutlinedButton(
                     onClick = onDismiss,
+                    shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
@@ -136,25 +162,35 @@ fun RepairLogSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        modifier = Modifier.testTag("repair_log_sheet")
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        contentWindowInsets = { WindowInsets(0) },
+        modifier = Modifier
+            .statusBarsPadding()
+            .displayCutoutPadding()
+            .testTag("repair_log_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                )
                 .imePadding()
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text("Log Fiber Repair", style = MaterialTheme.typography.headlineSmall)
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(12.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         ColorSwatchDot(pA.routeWithDetails.route.colorHex, size = 14.dp)
                         Spacer(Modifier.width(8.dp))
@@ -170,11 +206,11 @@ fun RepairLogSheet(
                         "Snapped Chainage: ${GeoMath.formatCompactMeters(pA.chainageMeters)}"
                     }
                     Text(chainText, style = TabularMonoMedium, color = MaterialTheme.colorScheme.primary)
-                    Text("Tech: $technicianName", style = MaterialTheme.typography.labelSmall)
+                    Text("Tech: $technicianName", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 
-            Text("Failure Cause", style = MaterialTheme.typography.titleSmall)
+            Text("Failure Cause", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -191,7 +227,7 @@ fun RepairLogSheet(
                 }
             }
 
-            Text("Hardware Used", style = MaterialTheme.typography.titleSmall)
+            Text("Hardware Used", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -211,8 +247,9 @@ fun RepairLogSheet(
             OutlinedTextField(
                 value = lossText,
                 onValueChange = { lossText = it },
-                label = { Text("Measured OTDR Splice Loss (dB)") },
+                label = { Text("Splice Loss (dB)") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                shape = RoundedCornerShape(16.dp),
                 singleLine = true,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -222,7 +259,8 @@ fun RepairLogSheet(
             OutlinedTextField(
                 value = notes,
                 onValueChange = { notes = it },
-                label = { Text("Field Notes (Pole #, Loop Left, Core Colors)") },
+                label = { Text("Notes") },
+                shape = RoundedCornerShape(16.dp),
                 minLines = 2,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -235,9 +273,10 @@ fun RepairLogSheet(
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
+                    shape = CircleShape,
                     modifier = Modifier
                         .weight(1f)
-                        .height(56.dp)
+                        .height(48.dp)
                         .testTag("cancel_repair_form_button")
                 ) { Text("Cancel") }
                 Button(
@@ -249,9 +288,10 @@ fun RepairLogSheet(
                             notes
                         )
                     },
+                    shape = CircleShape,
                     modifier = Modifier
                         .weight(1.3f)
-                        .height(56.dp)
+                        .height(48.dp)
                         .testTag("save_repair_button")
                 ) { Text("Save Repair") }
             }
@@ -299,30 +339,44 @@ fun OtdrSetupSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        modifier = Modifier.testTag("otdr_setup_sheet")
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        contentWindowInsets = { WindowInsets(0) },
+        modifier = Modifier
+            .statusBarsPadding()
+            .displayCutoutPadding()
+            .testTag("otdr_setup_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                )
                 .imePadding()
-                .padding(horizontal = 18.dp)
+                .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("OTDR Fault Locator", style = MaterialTheme.typography.headlineSmall)
+            Text("OTDR Locate", style = MaterialTheme.typography.headlineSmall)
             if (visibleRoutes.isEmpty()) {
                 Text(
-                    "Map at least one fiber route with 2+ points before locating an OTDR fault.",
+                    "Create a route first to locate an OTDR fault.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                Button(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                ) {
                     Text("Close")
                 }
             } else {
-                Text("1. Target Fiber Line", style = MaterialTheme.typography.titleSmall)
+                Text("Fiber Line", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -340,20 +394,18 @@ fun OtdrSetupSheet(
                     }
                 }
 
-                Text("2. OTDR Test Origin", style = MaterialTheme.typography.titleSmall)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OtdrOriginMode.entries.forEach { mode ->
-                        FilterChip(
+                Text("Test Origin", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                val origins = OtdrOriginMode.entries
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    origins.forEachIndexed { idx, mode ->
+                        SegmentedButton(
                             selected = originMode == mode,
                             onClick = { originMode = mode },
-                            label = { Text(mode.label) },
+                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = origins.size),
                             modifier = Modifier.testTag("otdr_origin_${mode.name}")
-                        )
+                        ) {
+                            Text(mode.label, maxLines = 1)
+                        }
                     }
                 }
 
@@ -389,25 +441,25 @@ fun OtdrSetupSheet(
                             it.loopMeters > 0.0
                     }
                 }
-                Text("3. OTDR Distance & Loop Calibration", style = MaterialTheme.typography.titleSmall)
+                Text("Distance & Slack", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 if (routeLoops.isNotEmpty()) {
                     val sumLoops = routeLoops.sumOf { it.loopMeters }
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Compensating ${routeLoops.size} Loop pin(s) totaling +${GeoMath.formatCompactMeters(sumLoops)} along this line.",
+                            text = "Includes ${routeLoops.size} loop(s) (+${GeoMath.formatCompactMeters(sumLoops)})",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                         )
                     }
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedTextField(
@@ -415,21 +467,28 @@ fun OtdrSetupSheet(
                         onValueChange = { distanceInput = it },
                         label = { Text("Fault Reading") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
                             .testTag("otdr_distance_input")
                     )
-                    FilterChip(
-                        selected = !unitIsKm,
-                        onClick = { unitIsKm = false },
-                        label = { Text("Meters") }
-                    )
-                    FilterChip(
-                        selected = unitIsKm,
-                        onClick = { unitIsKm = true },
-                        label = { Text("km") }
-                    )
+                    SingleChoiceSegmentedButtonRow {
+                        SegmentedButton(
+                            selected = !unitIsKm,
+                            onClick = { unitIsKm = false },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                        ) {
+                            Text("m")
+                        }
+                        SegmentedButton(
+                            selected = unitIsKm,
+                            onClick = { unitIsKm = true },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                        ) {
+                            Text("km")
+                        }
+                    }
                 }
 
                 Row(
@@ -441,6 +500,7 @@ fun OtdrSetupSheet(
                         onValueChange = { slackInput = it },
                         label = { Text("Loop / Sag (%)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
@@ -451,6 +511,7 @@ fun OtdrSetupSheet(
                         onValueChange = { launchCableInput = it },
                         label = { Text("Launch Box (m)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        shape = RoundedCornerShape(16.dp),
                         singleLine = true,
                         modifier = Modifier
                             .weight(1f)
@@ -465,9 +526,10 @@ fun OtdrSetupSheet(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
+                        shape = CircleShape,
                         modifier = Modifier
                             .weight(1f)
-                            .height(56.dp)
+                            .height(48.dp)
                     ) { Text("Cancel") }
                     Button(
                         onClick = {
@@ -478,9 +540,10 @@ fun OtdrSetupSheet(
                             val launch = launchCableInput.toDoubleOrNull() ?: 0.0
                             onLaunchOtdr(route, originMode, selectedPin, distMeters, slack, launch)
                         },
+                        shape = CircleShape,
                         modifier = Modifier
                             .weight(1.4f)
-                            .height(56.dp)
+                            .height(48.dp)
                             .testTag("launch_otdr_button")
                     ) { Text("Pinpoint Fault") }
                 }

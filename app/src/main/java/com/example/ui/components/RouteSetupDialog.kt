@@ -19,29 +19,39 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EditLocationAlt
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,8 +68,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.db.AssetPinEntity
 import com.example.data.db.AssetType
 import com.example.data.db.FiberRouteWithDetails
@@ -70,6 +82,7 @@ import com.example.viewmodel.DeleteConfirmTarget
 import com.example.viewmodel.DrawingInputMode
 import com.example.viewmodel.PendingPinPlacement
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RouteSetupDialog(
     editingRoute: FiberRouteWithDetails? = null,
@@ -122,11 +135,20 @@ fun RouteSetupDialog(
     }
     var inputMode by remember { mutableStateOf(DrawingInputMode.MANUAL) }
 
-    Dialog(onDismissRequest = onDismiss) {
-        SmoothDialogEntrance {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        SmoothDialogEntrance(
+            modifier = Modifier
+                .safeDrawingPadding()
+                .padding(16.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+        ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -134,15 +156,33 @@ fun RouteSetupDialog(
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(20.dp)
+                        .padding(24.dp)
                         .imePadding()
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        text = if (isEditing) "Edit Fiber Route" else "New Fiber Route",
-                        style = MaterialTheme.typography.headlineSmall
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Cable,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (isEditing) "Edit Fiber Route" else "New Fiber Route",
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                    }
 
                     if (editingRoute != null) {
                         val totalWithLoops = GeoMath.physicalToOpticalMeters(
@@ -150,15 +190,15 @@ fun RouteSetupDialog(
                             editingRoute.route.slackPercent
                         ) + editingRoute.totalLoopMeters
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = "${editingRoute.vertices.size} dots • Map ${GeoMath.formatCompactMeters(editingRoute.route.totalPhysicalMeters)} • Line ${GeoMath.formatCompactMeters(totalWithLoops)}",
                                 style = TabularMonoSmall,
                                 color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                             )
                         }
                     }
@@ -169,14 +209,16 @@ fun RouteSetupDialog(
                         label = { Text("Route / Trunk Name") },
                         placeholder = { Text("e.g., Brgy San Isidro Trunk A") },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("route_name_input")
                     )
 
                     Text(
-                        text = "Fiber Core Count",
-                        style = MaterialTheme.typography.titleSmall
+                        text = "Core Count",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(
                         modifier = Modifier
@@ -189,6 +231,11 @@ fun RouteSetupDialog(
                                 selected = selectedCorePreset == preset,
                                 onClick = { selectedCorePreset = preset },
                                 label = { Text(preset) },
+                                shape = CircleShape,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                ),
                                 modifier = Modifier.testTag("core_chip_$preset")
                             )
                         }
@@ -203,6 +250,7 @@ fun RouteSetupDialog(
                             onValueChange = { customCoreText = it },
                             label = { Text("Custom Core Count") },
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("custom_core_input")
@@ -210,8 +258,9 @@ fun RouteSetupDialog(
                     }
 
                     Text(
-                        text = "High-Contrast Cable Color",
-                        style = MaterialTheme.typography.titleSmall
+                        text = "Cable Color",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(
                         modifier = Modifier
@@ -228,7 +277,7 @@ fun RouteSetupDialog(
                                     .background(parseColorHex(hex))
                                     .border(
                                         width = if (selected) 3.dp else 1.dp,
-                                        color = if (selected) Color.White else MaterialTheme.colorScheme.outline,
+                                        color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
                                         shape = CircleShape
                                     )
                                     .clickable { selectedColorHex = hex }
@@ -249,59 +298,63 @@ fun RouteSetupDialog(
                     OutlinedTextField(
                         value = loopPercentText,
                         onValueChange = { loopPercentText = it },
-                        label = { Text("Loop / Sag Allowance (%)") },
-                        supportingText = { Text("Default 3% for pole sag; place Loop pins for exact coil meters") },
+                        label = { Text("Slack / Sag (%)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("slack_percent_input")
                     )
 
                     AnimatedVisibility(visible = !isEditing) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "Starting Drawing Mode",
-                                style = MaterialTheme.typography.titleSmall
+                                text = "Input Mode",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            SingleChoiceSegmentedButtonRow(
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                FilterChip(
+                                SegmentedButton(
                                     selected = inputMode == DrawingInputMode.MANUAL,
                                     onClick = { inputMode = DrawingInputMode.MANUAL },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.TouchApp, contentDescription = null)
+                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                    icon = {
+                                        SegmentedButtonDefaults.Icon(active = inputMode == DrawingInputMode.MANUAL) {
+                                            Icon(Icons.Default.TouchApp, contentDescription = null)
+                                        }
                                     },
-                                    label = { Text("Manual Dots") },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("mode_manual_chip")
-                                )
-                                FilterChip(
+                                    modifier = Modifier.testTag("mode_manual_chip")
+                                ) {
+                                    Text("Manual Dots", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                SegmentedButton(
                                     selected = inputMode == DrawingInputMode.GPS_DRIVE,
                                     onClick = { inputMode = DrawingInputMode.GPS_DRIVE },
-                                    leadingIcon = {
-                                        Icon(Icons.Default.DirectionsCar, contentDescription = null)
+                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                    icon = {
+                                        SegmentedButtonDefaults.Icon(active = inputMode == DrawingInputMode.GPS_DRIVE) {
+                                            Icon(Icons.Default.DirectionsCar, contentDescription = null)
+                                        }
                                     },
-                                    label = { Text("GPS Drive") },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("mode_gps_drive_chip")
-                                )
+                                    modifier = Modifier.testTag("mode_gps_drive_chip")
+                                ) {
+                                    Text("GPS Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(2.dp))
                     val resolvedCore = if (selectedCorePreset == "Custom") {
                         customCoreText.trim().ifEmpty { "Custom" }
                     } else selectedCorePreset
                     val resolvedLoop = loopPercentText.toDoubleOrNull() ?: (existing?.slackPercent ?: 3.0)
 
                     if (existing != null) {
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = {
                                 onSaveAndEditDots(
                                     existing.uuid,
@@ -311,14 +364,15 @@ fun RouteSetupDialog(
                                     resolvedLoop
                                 )
                             },
+                            shape = CircleShape,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(52.dp)
+                                .height(48.dp)
                                 .testTag("edit_route_dots_from_form_button")
                         ) {
                             Icon(Icons.Default.EditLocationAlt, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Edit Route Dots on Map")
+                            Text("Edit Dots on Map")
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -326,9 +380,10 @@ fun RouteSetupDialog(
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
+                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(52.dp)
+                                    .height(48.dp)
                                     .testTag("cancel_route_setup_button")
                             ) {
                                 Text("Cancel")
@@ -343,12 +398,13 @@ fun RouteSetupDialog(
                                         resolvedLoop
                                     )
                                 },
+                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1.3f)
-                                    .height(52.dp)
+                                    .height(48.dp)
                                     .testTag("save_route_details_button")
                             ) {
-                                Text("Save Details")
+                                Text("Save")
                             }
                         }
                     } else {
@@ -358,9 +414,10 @@ fun RouteSetupDialog(
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
+                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(56.dp)
+                                    .height(48.dp)
                                     .testTag("cancel_route_setup_button")
                             ) {
                                 Text("Cancel")
@@ -369,9 +426,10 @@ fun RouteSetupDialog(
                                 onClick = {
                                     onStartDrawing(routeName, resolvedCore, selectedColorHex, resolvedLoop, inputMode)
                                 },
+                                shape = CircleShape,
                                 modifier = Modifier
                                     .weight(1.3f)
-                                    .height(56.dp)
+                                    .height(48.dp)
                                     .testTag("start_drawing_button")
                             ) {
                                 Text("Start Mapping")
@@ -396,11 +454,20 @@ fun AssetPinDialog(
     var loopMetersText by remember(pending) { mutableStateOf("20") }
     val loopPresets = listOf("10", "15", "20", "30", "50", "100")
 
-    Dialog(onDismissRequest = onDismiss) {
-        SmoothDialogEntrance {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        SmoothDialogEntrance(
+            modifier = Modifier
+                .safeDrawingPadding()
+                .padding(16.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+        ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -408,27 +475,47 @@ fun AssetPinDialog(
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(20.dp)
+                        .padding(24.dp)
                         .imePadding()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        if (selectedType == AssetType.SLACK_COIL) "Add Fiber Loop Pin" else "Drop Plant Asset Pin",
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                    if (pending.snappedRouteName != null) {
-                        Text(
-                            text = "Snapped to ${pending.snappedRouteName} @ ${GeoMath.formatCompactMeters(pending.chainageMeters)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    } else {
-                        Text(
-                            text = "Standalone pin (not within 50m of a fiber line)",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.PushPin,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                if (selectedType == AssetType.SLACK_COIL) "Add Fiber Loop" else "Drop Asset Pin",
+                                style = MaterialTheme.typography.headlineSmall
+                            )
+                            Text(
+                                text = if (pending.snappedRouteName != null) {
+                                    "${pending.snappedRouteName} @ ${GeoMath.formatCompactMeters(pending.chainageMeters)}"
+                                } else {
+                                    "Standalone pin"
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (pending.snappedRouteName != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
                     }
 
                     Row(
@@ -442,6 +529,11 @@ fun AssetPinDialog(
                                 selected = selectedType == type,
                                 onClick = { selectedType = type },
                                 label = { Text(type.shortCode) },
+                                shape = CircleShape,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                ),
                                 modifier = Modifier.testTag("asset_type_${type.name}")
                             )
                         }
@@ -453,16 +545,16 @@ fun AssetPinDialog(
                         exit = fadeOut() + shrinkVertically()
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = "Loop Coil Length (meters)",
+                                    text = "Loop Length (m)",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -477,6 +569,11 @@ fun AssetPinDialog(
                                             selected = loopMetersText.trim() == meters,
                                             onClick = { loopMetersText = meters },
                                             label = { Text("${meters}m") },
+                                            shape = CircleShape,
+                                            colors = FilterChipDefaults.filterChipColors(
+                                                selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                            ),
                                             modifier = Modifier.testTag("loop_preset_${meters}m")
                                         )
                                     }
@@ -485,9 +582,9 @@ fun AssetPinDialog(
                                     value = loopMetersText,
                                     onValueChange = { loopMetersText = it },
                                     label = { Text("Loop Meters") },
-                                    supportingText = { Text("Added to total line length & compensated in OTDR") },
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("loop_meters_input")
@@ -499,9 +596,10 @@ fun AssetPinDialog(
                     OutlinedTextField(
                         value = label,
                         onValueChange = { label = it },
-                        label = { Text("Asset Label / ID") },
+                        label = { Text("Label") },
                         placeholder = { Text("e.g., ${selectedType.shortCode}-04") },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("pin_label_input")
@@ -510,8 +608,9 @@ fun AssetPinDialog(
                     OutlinedTextField(
                         value = notes,
                         onValueChange = { notes = it },
-                        label = { Text("Field Notes (Ports, Splitter, Pole #)") },
+                        label = { Text("Notes") },
                         minLines = 2,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("pin_notes_input")
@@ -523,9 +622,10 @@ fun AssetPinDialog(
                     ) {
                         OutlinedButton(
                             onClick = onDismiss,
+                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(56.dp)
+                                .height(48.dp)
                                 .testTag("cancel_pin_button")
                         ) {
                             Text("Cancel")
@@ -537,9 +637,10 @@ fun AssetPinDialog(
                                 } else 0.0
                                 onSave(selectedType, label, notes, loopM)
                             },
+                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1.2f)
-                                .height(56.dp)
+                                .height(48.dp)
                                 .testTag("save_pin_button")
                         ) {
                             Text(if (selectedType == AssetType.SLACK_COIL) "Save Loop" else "Save Pin")
@@ -569,6 +670,8 @@ fun DeleteConfirmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         icon = {
             Surface(
                 shape = CircleShape,
@@ -579,7 +682,7 @@ fun DeleteConfirmDialog(
                     Icon(
                         imageVector = Icons.Default.DeleteForever,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.size(30.dp)
                     )
                 }
@@ -589,12 +692,12 @@ fun DeleteConfirmDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
@@ -618,8 +721,8 @@ fun DeleteConfirmDialog(
                 if (target is DeleteConfirmTarget.Route) {
                     val totalLinked = target.pinPreviews.size + target.repairPreviews.size
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -631,23 +734,23 @@ fun DeleteConfirmDialog(
                         ) {
                             Text(
                                 text = if (totalLinked > 0) {
-                                    "Cascade Delete Preview (${target.pinPreviews.size} pins, ${target.repairPreviews.size} repairs):"
+                                    "Also deletes ${target.pinPreviews.size} pin(s), ${target.repairPreviews.size} repair(s):"
                                 } else {
-                                    "Cascade Preview: No attached pins or repairs on this line."
+                                    "No attached pins or repairs."
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 color = if (totalLinked > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             if (target.pinPreviews.isNotEmpty()) {
-                                HorizontalDivider()
-                                Text("Pins to be deleted:", style = MaterialTheme.typography.labelSmall)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text("Pins:", style = MaterialTheme.typography.labelSmall)
                                 target.pinPreviews.forEach { line ->
                                     Text("• $line", style = MaterialTheme.typography.bodySmall)
                                 }
                             }
                             if (target.repairPreviews.isNotEmpty()) {
-                                HorizontalDivider()
-                                Text("Repairs to be deleted:", style = MaterialTheme.typography.labelSmall)
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text("Repairs:", style = MaterialTheme.typography.labelSmall)
                                 target.repairPreviews.forEach { line ->
                                     Text("• $line", style = MaterialTheme.typography.bodySmall)
                                 }
@@ -658,7 +761,7 @@ fun DeleteConfirmDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .clickable { confirmedCascade = !confirmedCascade }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -671,16 +774,16 @@ fun DeleteConfirmDialog(
                         Spacer(Modifier.width(4.dp))
                         Text(
                             text = if (totalLinked > 0) {
-                                "Delete fiber line and all ${target.pinPreviews.size} pin(s) & ${target.repairPreviews.size} repair(s)"
+                                "Delete line + ${target.pinPreviews.size} pin(s) & ${target.repairPreviews.size} repair(s)"
                             } else {
-                                "Confirm permanent deletion of this fiber line"
+                                "Confirm permanent deletion"
                             },
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
                 } else {
                     Text(
-                        text = "This removes it from the map and marks a deletion tombstone for future peer QR syncs.",
+                        text = "Removes item from map and syncs deletion to peers.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -694,6 +797,7 @@ fun DeleteConfirmDialog(
                     onConfirm()
                 },
                 enabled = !requiresExtraConfirm || confirmedCascade,
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError
@@ -708,6 +812,7 @@ fun DeleteConfirmDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
+                shape = CircleShape,
                 modifier = Modifier
                     .height(48.dp)
                     .testTag("cancel_delete_button")
@@ -734,41 +839,70 @@ fun EditPinMetadataDialog(
             } else "20"
         )
     }
-    Dialog(onDismissRequest = onDismiss) {
-        SmoothDialogEntrance {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        SmoothDialogEntrance(
+            modifier = Modifier
+                .safeDrawingPadding()
+                .padding(16.dp)
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+        ) {
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("edit_pin_dialog")
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(20.dp)
+                        .padding(24.dp)
                         .imePadding()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        if (isLoopPin) "Edit Loop Pin Details" else "Edit Pin Details",
-                        style = MaterialTheme.typography.titleLarge
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.PushPin,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
+                        Text(
+                            if (isLoopPin) "Edit Loop" else "Edit Pin",
+                            style = MaterialTheme.typography.headlineSmall
+                        )
+                    }
                     OutlinedTextField(
                         value = label,
                         onValueChange = { label = it },
                         label = { Text("Label") },
                         singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (isLoopPin) {
                         OutlinedTextField(
                             value = loopMetersText,
                             onValueChange = { loopMetersText = it },
-                            label = { Text("Loop Length (meters)") },
-                            supportingText = { Text("Compensated in line length & OTDR locate") },
+                            label = { Text("Loop Length (m)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("edit_loop_meters_input")
@@ -779,6 +913,7 @@ fun EditPinMetadataDialog(
                         onValueChange = { notes = it },
                         label = { Text("Notes") },
                         minLines = 2,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(
@@ -787,20 +922,22 @@ fun EditPinMetadataDialog(
                     ) {
                         OutlinedButton(
                             onClick = onDismiss,
+                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(52.dp)
+                                .height(48.dp)
                         ) { Text("Back") }
                         Button(
                             onClick = {
                                 val loopM = if (isLoopPin) (loopMetersText.toDoubleOrNull() ?: pin.loopMeters).coerceAtLeast(0.0) else 0.0
                                 onSave(label, notes, loopM)
                             },
+                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1.2f)
-                                .height(52.dp)
+                                .height(48.dp)
                                 .testTag("save_pin_edits_button")
-                        ) { Text("Save Pin") }
+                        ) { Text("Save") }
                     }
                 }
             }

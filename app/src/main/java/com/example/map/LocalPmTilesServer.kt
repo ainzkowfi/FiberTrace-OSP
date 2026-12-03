@@ -8,30 +8,29 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
-import io.ktor.http.ContentType
-import io.ktor.http.HttpHeaders
-import io.ktor.http.HttpStatusCode
-import io.ktor.server.application.call
-import io.ktor.server.cio.CIO
-import io.ktor.server.cio.CIOApplicationEngine
-import io.ktor.server.engine.EmbeddedServer
-import io.ktor.server.engine.embeddedServer
-import io.ktor.server.response.header
-import io.ktor.server.response.respond
-import io.ktor.server.response.respondBytes
-import io.ktor.server.response.respondText
-import io.ktor.server.routing.get
-import io.ktor.server.routing.head
-import io.ktor.server.routing.routing
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.RandomAccessFile
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.net.URI
+import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -63,7 +62,11 @@ data class PmTilesMetadata(
     val centerLng: Double,
     val fileSizeBytes: Long,
     val tileCompression: Int = 2,
-    val tileType: Int = 1
+    val tileType: Int = 1,
+    val tileCoverageMinLat: Double = minLat,
+    val tileCoverageMinLng: Double = minLng,
+    val tileCoverageMaxLat: Double = maxLat,
+    val tileCoverageMaxLng: Double = maxLng
 ) {
     fun contains(lat: Double, lng: Double): Boolean =
         lat in (minLat - 0.15)..(maxLat + 0.15) && lng in (minLng - 0.15)..(maxLng + 0.15)
@@ -86,7 +89,7 @@ data class PmTilesMetadata(
     }
 }
 
-private data class PmTilesHeader(
+internal data class PmTilesHeader(
     val rootOffset: Long,
     val rootLength: Int,
     val leafOffset: Long,
@@ -98,27 +101,122 @@ private data class PmTilesHeader(
     val metadata: PmTilesMetadata
 )
 
-private data class PmTilesDirEntry(
+internal data class PmTilesDirEntry(
     val tileId: Long,
     val offset: Long,
     val length: Int,
     val runLength: Int
 )
 
-private class PmTilesArchiveIndex(
+internal class PmTilesArchiveIndex(
     val header: PmTilesHeader,
     private val rootEntries: List<PmTilesDirEntry>,
     private val source: PmTilesBackingSource,
     private val readRangeFn: (PmTilesBackingSource, Long, Int) -> ByteArray
 ) {
     private val leafCache = ConcurrentHashMap<Long, List<PmTilesDirEntry>>()
+    private val rawTileCache = object : LinkedHashMap<Long, ByteArray>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean = size > 32
+    }
+    private val slicedTileCache = object : LinkedHashMap<Long, ByteArray>(96, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean = size > 96
+    }
+
+    val resolvedMetadata: PmTilesMetadata by lazy { computeTileCoverageMetadata() }
+
+    private fun computeTileCoverageMetadata(): PmTilesMetadata {
+        val m = header.metadata
+        val z = m.minZoom.coerceIn(0, 16)
+        val n = 1 shl z
+        val (x0, yMax) = latLngToTile(m.minLat, m.minLng, z, n)
+        val (x1, yMin) = latLngToTile(m.maxLat, m.maxLng, z, n)
+
+        var covMinLng = m.minLng
+        var covMaxLng = m.maxLng
+        var covMinLat = m.minLat
+        var covMaxLat = m.maxLat
+
+        for (tx in (x0 - 2).coerceAtLeast(0)..(x1 + 2).coerceAtMost(n - 1)) {
+            for (ty in (yMin - 2).coerceAtLeast(0)..(yMax + 2).coerceAtMost(n - 1)) {
+                val entry = findTileEntry(rootEntries, zxyToTileId(z, tx, ty), depth = 0)
+                if (entry != null && entry.length > 0) {
+                    val west = tileXToLng(tx, n)
+                    val east = tileXToLng(tx + 1, n)
+                    val north = tileYToLat(ty, n)
+                    val south = tileYToLat(ty + 1, n)
+                    covMinLng = min(covMinLng, west)
+                    covMaxLng = max(covMaxLng, east)
+                    covMinLat = min(covMinLat, south)
+                    covMaxLat = max(covMaxLat, north)
+                }
+            }
+        }
+        return m.copy(
+            tileCoverageMinLat = covMinLat.coerceAtLeast(-85.0),
+            tileCoverageMinLng = covMinLng.coerceAtLeast(-180.0),
+            tileCoverageMaxLat = covMaxLat.coerceAtMost(85.0),
+            tileCoverageMaxLng = covMaxLng.coerceAtMost(180.0)
+        )
+    }
 
     fun readTileBytes(z: Int, x: Int, y: Int): ByteArray? {
         if (z < 0 || z > 22) return null
         val n = 1 shl z
         if (x < 0 || x >= n || y < 0 || y >= n) return null
         val targetId = zxyToTileId(z, x, y)
-        val entry = findTileEntry(rootEntries, targetId, depth = 0) ?: return null
+        val exact = readExactTileBytes(targetId)
+        if (exact != null && exact.isNotEmpty()) return exact
+
+        // If exact tile at zoom z is omitted (common at map perimeter/edges), slice cleanly from
+        // the highest-zoom existing ancestor MVT tile so edge zooming never vanishes.
+        synchronized(slicedTileCache) {
+            slicedTileCache[targetId]?.let { cached ->
+                return if (cached.isEmpty()) null else cached
+            }
+        }
+
+        val maxSearchZoom = min(z - 1, header.metadata.maxZoom)
+        val minSearchZoom = header.metadata.minZoom.coerceAtLeast(0)
+        var sliced: ByteArray? = null
+        for (az in maxSearchZoom downTo minSearchZoom) {
+            val dz = z - az
+            if (dz <= 0 || dz > 14) continue
+            val ax = x ushr dz
+            val ay = y ushr dz
+            val ancestorId = zxyToTileId(az, ax, ay)
+            val ancestorBytes = readCachedExactTileBytes(ancestorId) ?: continue
+            if (ancestorBytes.isEmpty()) continue
+            val candidate = MvtTileSlicer.sliceAncestorTile(
+                ancestorMvtBytes = ancestorBytes,
+                dz = dz,
+                subX = x - (ax shl dz),
+                subY = y - (ay shl dz)
+            )
+            if (candidate != null && candidate.isNotEmpty()) {
+                sliced = candidate
+                break
+            }
+        }
+
+        synchronized(slicedTileCache) {
+            slicedTileCache[targetId] = sliced ?: ByteArray(0)
+        }
+        return sliced
+    }
+
+    private fun readCachedExactTileBytes(tileId: Long): ByteArray? {
+        synchronized(rawTileCache) {
+            rawTileCache[tileId]?.let { return it }
+        }
+        val decoded = readExactTileBytes(tileId) ?: return null
+        synchronized(rawTileCache) {
+            rawTileCache[tileId] = decoded
+        }
+        return decoded
+    }
+
+    internal fun readExactTileBytes(tileId: Long): ByteArray? {
+        val entry = findTileEntry(rootEntries, tileId, depth = 0) ?: return null
         if (entry.length <= 0) return null
         val raw = readRangeFn(source, header.tileDataOffset + entry.offset, entry.length)
         if (raw.isEmpty()) return null
@@ -127,6 +225,22 @@ private class PmTilesArchiveIndex(
             2 -> gunzip(raw)
             else -> raw
         }
+    }
+
+    private fun latLngToTile(lat: Double, lng: Double, z: Int, n: Int): Pair<Int, Int> {
+        val tx = floor((lng + 180.0) / 360.0 * n).toInt().coerceIn(0, n - 1)
+        val rad = Math.toRadians(lat.coerceIn(-85.0, 85.0))
+        val ty = floor((1.0 - kotlin.math.ln(kotlin.math.tan(rad) + 1.0 / kotlin.math.cos(rad)) / Math.PI) / 2.0 * n)
+            .toInt()
+            .coerceIn(0, n - 1)
+        return tx to ty
+    }
+
+    private fun tileXToLng(tx: Int, n: Int): Double = (tx.toDouble() / n.toDouble()) * 360.0 - 180.0
+
+    private fun tileYToLat(ty: Int, n: Int): Double {
+        val merc = Math.PI - (2.0 * Math.PI * ty.toDouble()) / n.toDouble()
+        return Math.toDegrees(kotlin.math.atan(kotlin.math.sinh(merc)))
     }
 
     private fun findTileEntry(
@@ -281,7 +395,7 @@ private class PmTilesArchiveIndex(
     }
 }
 
-private sealed interface PmTilesBackingSource {
+internal sealed interface PmTilesBackingSource {
     val sizeBytes: Long
 
     data class InMemoryBytes(val bytes: ByteArray) : PmTilesBackingSource {
@@ -293,18 +407,100 @@ private sealed interface PmTilesBackingSource {
     data class SafUri(val uri: Uri, override val sizeBytes: Long) : PmTilesBackingSource
 }
 
+internal fun parsePmTilesHeaderBytes(bytes: ByteArray, totalSize: Long): PmTilesHeader {
+    val fallbackMeta = PmTilesMetadata(8, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
+    if (bytes.size < 127) {
+        return PmTilesHeader(0L, 0, 0L, 0, 0L, 2, 2, 1, fallbackMeta)
+    }
+    val headerBuf = ByteBuffer.wrap(bytes, 0, 127).order(ByteOrder.LITTLE_ENDIAN)
+    val magic = ByteArray(7)
+    headerBuf.get(magic)
+    val magicStr = String(magic, Charsets.US_ASCII)
+    val version = headerBuf.get().toInt() and 0xFF
+    if (magicStr != "PMTiles" || version != 3) {
+        return PmTilesHeader(0L, 0, 0L, 0, 0L, 2, 2, 1, fallbackMeta)
+    }
+    val rootOffset = headerBuf.long
+    val rootLength = headerBuf.long.toInt().coerceAtLeast(0)
+    headerBuf.long // metadataOffset
+    headerBuf.long // metadataLength
+    val leafOffset = headerBuf.long
+    val leafLength = headerBuf.long.toInt().coerceAtLeast(0)
+    val tileDataOffset = headerBuf.long
+    headerBuf.long // tileDataLength
+
+    headerBuf.position(97)
+    val internalComp = headerBuf.get().toInt() and 0xFF
+    val tileComp = headerBuf.get().toInt() and 0xFF
+    val tileType = headerBuf.get().toInt() and 0xFF
+    val minZoom = headerBuf.get().toInt() and 0xFF
+    val maxZoom = headerBuf.get().toInt() and 0xFF
+    val minLonE7 = headerBuf.int
+    val minLatE7 = headerBuf.int
+    val maxLonE7 = headerBuf.int
+    val maxLatE7 = headerBuf.int
+    val centerZoom = headerBuf.get().toInt() and 0xFF
+    val centerLonE7 = headerBuf.int
+    val centerLatE7 = headerBuf.int
+
+    val meta = PmTilesMetadata(
+        minZoom = minZoom,
+        maxZoom = maxZoom,
+        minLat = minLatE7 / 1e7,
+        minLng = minLonE7 / 1e7,
+        maxLat = maxLatE7 / 1e7,
+        maxLng = maxLonE7 / 1e7,
+        centerZoom = centerZoom.coerceIn(minZoom, maxZoom),
+        centerLat = centerLatE7 / 1e7,
+        centerLng = centerLonE7 / 1e7,
+        fileSizeBytes = totalSize,
+        tileCompression = tileComp,
+        tileType = tileType
+    )
+    return PmTilesHeader(
+        rootOffset = rootOffset,
+        rootLength = rootLength,
+        leafOffset = leafOffset,
+        leafLength = leafLength,
+        tileDataOffset = tileDataOffset,
+        internalCompression = internalComp,
+        tileCompression = tileComp,
+        tileType = tileType,
+        metadata = meta
+    )
+}
+
+internal fun openPmTilesArchiveFromBytes(bytes: ByteArray): PmTilesArchiveIndex? {
+    val header = parsePmTilesHeaderBytes(bytes, bytes.size.toLong())
+    val source = PmTilesBackingSource.InMemoryBytes(bytes)
+    return PmTilesArchiveIndex.buildOrNull(header, source) { src, offset, length ->
+        val mem = src as PmTilesBackingSource.InMemoryBytes
+        val safeStart = offset.toInt().coerceIn(0, mem.bytes.size)
+        val safeEnd = (safeStart + length).coerceIn(safeStart, mem.bytes.size)
+        mem.bytes.copyOfRange(safeStart, safeEnd)
+    }
+}
+
 /**
- * Embedded lightweight Ktor CIO localhost server handling:
+ * Embedded lightweight loopback HTTP/1.1 server handling:
  * 1) Direct O(log N) MVT vector tile serving (`/tiles/{token}/{z}/{x}/{y}.pbf`) from PMTiles v3
  *    so MapLibre has explicit `minzoom`/`maxzoom`/`bounds` and zero partial HTTP Range stalls
  *    when zooming deep.
  * 2) HTTP Range byte requests (`206 Partial Content`) on `/maps/{token}` for PMTiles v3 fallback
  *    or archives using alternative tile compression.
  * 3) 100% offline Mapbox/MapLibre SDF vector font glyph PBFs (`/glyphs/{fontstack}/{range}.pbf`).
+ *
+ * Uses a direct `ServerSocket` loop instead of Ktor `embeddedServer` so no JVM `WatchService`
+ * (`LinuxWatchService$Poller.finalize` -> `ClosedWatchServiceException`) is ever created on Android.
  */
 class LocalPmTilesServer(private val context: Context) {
 
-    private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
+    private val serverLock = Any()
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+    private var acceptThread: Thread? = null
+    private var workerExecutor: ExecutorService? = null
+
     @Volatile
     private var currentSource: PmTilesBackingSource? = null
     @Volatile
@@ -316,6 +512,7 @@ class LocalPmTilesServer(private val context: Context) {
 
     private val glyphCache = ConcurrentHashMap<String, ByteArray>()
     private val safReadLock = Any()
+    private val workerSeq = AtomicInteger(0)
 
     fun getActivePmtilesUrl(): String? =
         if (currentSource != null && currentPort > 0) {
@@ -357,7 +554,7 @@ class LocalPmTilesServer(private val context: Context) {
         }
         val index = PmTilesArchiveIndex.buildOrNull(header, source, ::readRange)
         ensureServerStarted(source, index, routeToken)
-        header.metadata
+        index?.resolvedMetadata ?: header.metadata
     }
 
     suspend fun startWithUri(uri: Uri, routeToken: String): PmTilesMetadata = withContext(Dispatchers.IO) {
@@ -371,10 +568,10 @@ class LocalPmTilesServer(private val context: Context) {
         val source = PmTilesBackingSource.SafUri(uri, header.metadata.fileSizeBytes)
         val index = PmTilesArchiveIndex.buildOrNull(header, source, ::readRange)
         ensureServerStarted(source, index, routeToken)
-        header.metadata
+        index?.resolvedMetadata ?: header.metadata
     }
 
-    private suspend fun ensureServerStarted(
+    private fun ensureServerStarted(
         source: PmTilesBackingSource,
         index: PmTilesArchiveIndex?,
         routeToken: String
@@ -383,111 +580,357 @@ class LocalPmTilesServer(private val context: Context) {
         currentIndex = index
         currentPathToken = routeToken
 
-        if (server != null && currentPort > 0) {
+        synchronized(serverLock) {
+            val existing = serverSocket
+            if (existing != null && !existing.isClosed && currentPort > 0) {
+                return
+            }
+
+            val socket = ServerSocket(0, 64, InetAddress.getByName("127.0.0.1"))
+            val executor = Executors.newCachedThreadPool { runnable ->
+                Thread(runnable, "FiberTrace-Http-${workerSeq.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            }
+            serverSocket = socket
+            workerExecutor = executor
+            currentPort = socket.localPort
+
+            val thread = Thread({
+                while (!socket.isClosed) {
+                    val client = try {
+                        socket.accept()
+                    } catch (_: SocketException) {
+                        break
+                    } catch (_: Throwable) {
+                        if (socket.isClosed) break else continue
+                    }
+                    runCatching {
+                        executor.execute {
+                            handleClientSocket(client)
+                        }
+                    }.onFailure {
+                        runCatching { client.close() }
+                    }
+                }
+            }, "FiberTrace-TileAccept").apply {
+                isDaemon = true
+                start()
+            }
+            acceptThread = thread
+        }
+    }
+
+    private fun handleClientSocket(socket: Socket) {
+        socket.use { client ->
+            runCatching {
+                client.soTimeout = 15_000
+                client.tcpNoDelay = true
+                val input = BufferedInputStream(client.getInputStream(), 8192)
+                val output = BufferedOutputStream(client.getOutputStream(), 16384)
+
+                while (!client.isClosed) {
+                    val requestLine = readHttpLine(input) ?: break
+                    if (requestLine.isEmpty()) continue
+
+                    val parts = requestLine.split(' ')
+                    if (parts.size < 2) break
+                    val method = parts[0].uppercase(Locale.US)
+                    val rawTarget = parts[1]
+                    val httpVersion = parts.getOrNull(2) ?: "HTTP/1.1"
+
+                    val headers = HashMap<String, String>(8)
+                    while (true) {
+                        val line = readHttpLine(input) ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            val name = line.substring(0, colon).trim().lowercase(Locale.US)
+                            val value = line.substring(colon + 1).trim()
+                            headers[name] = value
+                        }
+                    }
+
+                    // Drain any unexpected request body if Content-Length is present
+                    val reqContentLength = headers["content-length"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                    if (reqContentLength > 0L) {
+                        var remaining = reqContentLength
+                        val skipBuf = ByteArray(1024)
+                        while (remaining > 0L) {
+                            val n = input.read(skipBuf, 0, min(remaining, skipBuf.size.toLong()).toInt())
+                            if (n <= 0) break
+                            remaining -= n
+                        }
+                    }
+
+                    val connHeader = headers["connection"]?.lowercase(Locale.US)
+                    val shouldClose = connHeader == "close" ||
+                        (httpVersion.equals("HTTP/1.0", ignoreCase = true) && connHeader != "keep-alive")
+
+                    dispatchHttpRequest(method, rawTarget, headers, output, shouldClose)
+                    output.flush()
+
+                    if (shouldClose) break
+                }
+            }
+        }
+    }
+
+    private fun dispatchHttpRequest(
+        method: String,
+        rawTarget: String,
+        headers: Map<String, String>,
+        output: OutputStream,
+        closeConnection: Boolean
+    ) {
+        if (method != "GET" && method != "HEAD") {
+            writeResponse(
+                output = output,
+                statusCode = 405,
+                reason = "Method Not Allowed",
+                headers = emptyList(),
+                body = null,
+                sendBody = false,
+                closeConnection = closeConnection
+            )
             return
         }
 
-        val engine = embeddedServer(CIO, host = "127.0.0.1", port = 0) {
-            routing {
-                get("/tiles/{token}/{z}/{x}/{y}.pbf") {
-                    val activeIndex = currentIndex
-                    val reqToken = call.parameters["token"]
-                    if (activeIndex == null || reqToken != currentPathToken) {
-                        call.respond(HttpStatusCode.NoContent)
-                        return@get
-                    }
-                    val z = call.parameters["z"]?.toIntOrNull()
-                    val x = call.parameters["x"]?.toIntOrNull()
-                    val y = call.parameters["y"]?.toIntOrNull()
-                    if (z == null || x == null || y == null) {
-                        call.respond(HttpStatusCode.BadRequest)
-                        return@get
-                    }
-                    val tileBytes = activeIndex.readTileBytes(z, x, y)
-                    if (tileBytes == null || tileBytes.isEmpty()) {
-                        call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
-                        call.respond(HttpStatusCode.NoContent)
-                    } else {
-                        call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
-                        call.respondBytes(
-                            bytes = tileBytes,
-                            contentType = ContentType.Application.OctetStream,
-                            status = HttpStatusCode.OK
-                        )
-                    }
-                }
-                head("/maps/{token}") {
-                    val active = currentSource
-                    if (active == null) {
-                        call.respondText("No PMTiles loaded", status = HttpStatusCode.NotFound)
-                        return@head
-                    }
-                    call.response.header(HttpHeaders.AcceptRanges, "bytes")
-                    call.response.header(HttpHeaders.ContentLength, active.sizeBytes.toString())
-                    call.respondText("", status = HttpStatusCode.OK)
-                }
-                get("/maps/{token}") {
-                    val active = currentSource
-                    if (active == null) {
-                        call.respondText("No PMTiles loaded", status = HttpStatusCode.NotFound)
-                        return@get
-                    }
-                    val totalSize = active.sizeBytes
-                    val rangeHeader = call.request.headers[HttpHeaders.Range]
-                    call.response.header(HttpHeaders.AcceptRanges, "bytes")
-                    call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
+        val rawPath = runCatching {
+            if (rawTarget.startsWith("http://", ignoreCase = true) || rawTarget.startsWith("https://", ignoreCase = true)) {
+                URI(rawTarget).rawPath ?: "/"
+            } else {
+                rawTarget.substringBefore('?')
+            }
+        }.getOrDefault(rawTarget.substringBefore('?'))
 
-                    if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-                        val spec = rangeHeader.removePrefix("bytes=").trim()
-                        val parts = spec.split("-")
-                        val start = parts.getOrNull(0)?.toLongOrNull() ?: 0L
-                        val requestedEnd = parts.getOrNull(1)?.toLongOrNull() ?: (totalSize - 1L)
-                        val safeStart = start.coerceIn(0L, (totalSize - 1L).coerceAtLeast(0L))
-                        val safeEnd = requestedEnd.coerceIn(safeStart, (totalSize - 1L).coerceAtLeast(0L))
-                        val length = (safeEnd - safeStart + 1L).toInt().coerceAtLeast(0)
+        val segments = rawPath.trim('/').split('/').filter { it.isNotEmpty() }.map { seg ->
+            runCatching { URLDecoder.decode(seg, "UTF-8") }.getOrDefault(seg)
+        }
+        val isHead = method == "HEAD"
 
-                        val bytes = readRange(active, safeStart, length)
-                        val endByte = (safeStart + bytes.size - 1L).coerceAtLeast(safeStart)
-                        call.response.header(
-                            HttpHeaders.ContentRange,
-                            "bytes $safeStart-$endByte/$totalSize"
-                        )
-                        call.respondBytes(
-                            bytes = bytes,
-                            contentType = ContentType.Application.OctetStream,
-                            status = HttpStatusCode.PartialContent
-                        )
-                    } else {
-                        val maxDirect = totalSize.coerceAtMost(4 * 1024 * 1024).toInt()
-                        val bytes = readRange(active, 0L, maxDirect)
-                        call.respondBytes(
-                            bytes = bytes,
-                            contentType = ContentType.Application.OctetStream,
-                            status = HttpStatusCode.OK
-                        )
-                    }
+        when {
+            // /tiles/{token}/{z}/{x}/{y}.pbf
+            segments.size == 5 && segments[0] == "tiles" -> {
+                val activeIndex = currentIndex
+                val reqToken = segments[1]
+                if (activeIndex == null || reqToken != currentPathToken) {
+                    writeResponse(
+                        output = output,
+                        statusCode = 204,
+                        reason = "No Content",
+                        headers = listOf("Cache-Control" to "public, max-age=86400"),
+                        body = null,
+                        sendBody = false,
+                        closeConnection = closeConnection
+                    )
+                    return
                 }
-                get("/glyphs/{fontstack}/{range}.pbf") {
-                    val fontstack = call.parameters["fontstack"] ?: "Noto Sans Regular"
-                    val rangeStr = call.parameters["range"] ?: "0-255"
-                    val cacheKey = "$fontstack|$rangeStr"
-                    val pbfBytes = glyphCache.getOrPut(cacheKey) {
-                        loadBundledGlyphPbf(rangeStr)
-                            ?: OfflineGlyphPbfGenerator.generateRangePbf(fontstack, rangeStr)
-                    }
-                    call.response.header(HttpHeaders.CacheControl, "public, max-age=86400")
-                    call.respondBytes(
-                        bytes = pbfBytes,
-                        contentType = ContentType.Application.OctetStream,
-                        status = HttpStatusCode.OK
+                val z = segments[2].toIntOrNull()
+                val x = segments[3].toIntOrNull()
+                val y = segments[4].removeSuffix(".pbf").toIntOrNull()
+                if (z == null || x == null || y == null) {
+                    val msg = "Invalid tile coordinates".toByteArray(Charsets.UTF_8)
+                    writeResponse(
+                        output = output,
+                        statusCode = 400,
+                        reason = "Bad Request",
+                        headers = listOf("Content-Type" to "text/plain; charset=utf-8"),
+                        body = msg,
+                        sendBody = !isHead,
+                        closeConnection = closeConnection
+                    )
+                    return
+                }
+                val tileBytes = activeIndex.readTileBytes(z, x, y)
+                if (tileBytes == null || tileBytes.isEmpty()) {
+                    writeResponse(
+                        output = output,
+                        statusCode = 204,
+                        reason = "No Content",
+                        headers = listOf("Cache-Control" to "public, max-age=86400"),
+                        body = null,
+                        sendBody = false,
+                        closeConnection = closeConnection
+                    )
+                } else {
+                    writeResponse(
+                        output = output,
+                        statusCode = 200,
+                        reason = "OK",
+                        headers = listOf(
+                            "Content-Type" to "application/octet-stream",
+                            "Cache-Control" to "public, max-age=86400"
+                        ),
+                        body = tileBytes,
+                        sendBody = !isHead,
+                        closeConnection = closeConnection
                     )
                 }
             }
-        }.start(wait = false)
 
-        server = engine
-        val resolvedConnectors = engine.engine.resolvedConnectors()
-        currentPort = resolvedConnectors.firstOrNull()?.port ?: 0
+            // /maps/{token}
+            segments.size == 2 && segments[0] == "maps" -> {
+                val active = currentSource
+                if (active == null) {
+                    val body = "No PMTiles loaded".toByteArray(Charsets.UTF_8)
+                    writeResponse(
+                        output = output,
+                        statusCode = 404,
+                        reason = "Not Found",
+                        headers = listOf("Content-Type" to "text/plain; charset=utf-8"),
+                        body = body,
+                        sendBody = !isHead,
+                        closeConnection = closeConnection
+                    )
+                    return
+                }
+                val totalSize = active.sizeBytes
+                if (isHead) {
+                    writeResponse(
+                        output = output,
+                        statusCode = 200,
+                        reason = "OK",
+                        headers = listOf(
+                            "Accept-Ranges" to "bytes",
+                            "Content-Type" to "application/octet-stream",
+                            "Content-Length" to totalSize.toString()
+                        ),
+                        body = null,
+                        sendBody = false,
+                        closeConnection = closeConnection,
+                        explicitContentLength = true
+                    )
+                    return
+                }
+
+                val rangeHeader = headers["range"]
+                if (rangeHeader != null && rangeHeader.startsWith("bytes=", ignoreCase = true)) {
+                    val spec = rangeHeader.substringAfter('=').trim()
+                    val lastValid = (totalSize - 1L).coerceAtLeast(0L)
+                    val safeStart: Long
+                    val safeEnd: Long
+                    if (spec.startsWith("-")) {
+                        val suffix = spec.removePrefix("-").toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                        safeStart = (totalSize - suffix).coerceIn(0L, lastValid)
+                        safeEnd = lastValid
+                    } else {
+                        val rangeParts = spec.split("-")
+                        val start = rangeParts.getOrNull(0)?.toLongOrNull() ?: 0L
+                        val requestedEnd = rangeParts.getOrNull(1)?.toLongOrNull() ?: lastValid
+                        safeStart = start.coerceIn(0L, lastValid)
+                        safeEnd = requestedEnd.coerceIn(safeStart, lastValid)
+                    }
+                    val length = (safeEnd - safeStart + 1L).toInt().coerceAtLeast(0)
+                    val bytes = readRange(active, safeStart, length)
+                    val endByte = (safeStart + bytes.size - 1L).coerceAtLeast(safeStart)
+                    writeResponse(
+                        output = output,
+                        statusCode = 206,
+                        reason = "Partial Content",
+                        headers = listOf(
+                            "Accept-Ranges" to "bytes",
+                            "Cache-Control" to "public, max-age=86400",
+                            "Content-Type" to "application/octet-stream",
+                            "Content-Range" to "bytes $safeStart-$endByte/$totalSize"
+                        ),
+                        body = bytes,
+                        sendBody = true,
+                        closeConnection = closeConnection
+                    )
+                } else {
+                    val maxDirect = totalSize.coerceAtMost(4 * 1024 * 1024).toInt()
+                    val bytes = readRange(active, 0L, maxDirect)
+                    writeResponse(
+                        output = output,
+                        statusCode = 200,
+                        reason = "OK",
+                        headers = listOf(
+                            "Accept-Ranges" to "bytes",
+                            "Cache-Control" to "public, max-age=86400",
+                            "Content-Type" to "application/octet-stream"
+                        ),
+                        body = bytes,
+                        sendBody = true,
+                        closeConnection = closeConnection
+                    )
+                }
+            }
+
+            // /glyphs/{fontstack}/{range}.pbf
+            segments.size == 3 && segments[0] == "glyphs" -> {
+                val fontstack = segments[1].ifBlank { "Noto Sans Regular" }
+                val rangeStr = segments[2].removeSuffix(".pbf").ifBlank { "0-255" }
+                val cacheKey = "$fontstack|$rangeStr"
+                val pbfBytes = glyphCache.getOrPut(cacheKey) {
+                    loadBundledGlyphPbf(rangeStr)
+                        ?: OfflineGlyphPbfGenerator.generateRangePbf(fontstack, rangeStr)
+                }
+                writeResponse(
+                    output = output,
+                    statusCode = 200,
+                    reason = "OK",
+                    headers = listOf(
+                        "Content-Type" to "application/octet-stream",
+                        "Cache-Control" to "public, max-age=86400"
+                    ),
+                    body = pbfBytes,
+                    sendBody = !isHead,
+                    closeConnection = closeConnection
+                )
+            }
+
+            else -> {
+                writeResponse(
+                    output = output,
+                    statusCode = 404,
+                    reason = "Not Found",
+                    headers = emptyList(),
+                    body = ByteArray(0),
+                    sendBody = !isHead,
+                    closeConnection = closeConnection
+                )
+            }
+        }
+    }
+
+    private fun readHttpLine(input: InputStream): String? {
+        val sb = StringBuilder(128)
+        var b = input.read()
+        if (b == -1) return null
+        while (b != -1 && b != '\n'.code) {
+            if (b != '\r'.code && sb.length < 8192) {
+                sb.append(b.toChar())
+            }
+            b = input.read()
+        }
+        return sb.toString()
+    }
+
+    private fun writeResponse(
+        output: OutputStream,
+        statusCode: Int,
+        reason: String,
+        headers: List<Pair<String, String>>,
+        body: ByteArray?,
+        sendBody: Boolean,
+        closeConnection: Boolean,
+        explicitContentLength: Boolean = false
+    ) {
+        val sb = StringBuilder(256)
+        sb.append("HTTP/1.1 ").append(statusCode).append(' ').append(reason).append("\r\n")
+        for ((k, v) in headers) {
+            sb.append(k).append(": ").append(v).append("\r\n")
+        }
+        if (statusCode != 204 && !explicitContentLength) {
+            sb.append("Content-Length: ").append(body?.size ?: 0).append("\r\n")
+        }
+        sb.append("Connection: ").append(if (closeConnection) "close" else "keep-alive").append("\r\n")
+        sb.append("\r\n")
+        output.write(sb.toString().toByteArray(Charsets.US_ASCII))
+        if (sendBody && body != null && body.isNotEmpty()) {
+            output.write(body)
+        }
     }
 
     private fun loadBundledGlyphPbf(rangeStr: String): ByteArray? {
@@ -545,75 +988,21 @@ class LocalPmTilesServer(private val context: Context) {
         return buf.array().copyOf(buf.position())
     }
 
-    private fun parseHeaderObject(bytes: ByteArray, totalSize: Long): PmTilesHeader {
-        val fallbackMeta = PmTilesMetadata(8, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
-        if (bytes.size < 127) {
-            return PmTilesHeader(0L, 0, 0L, 0, 0L, 2, 2, 1, fallbackMeta)
-        }
-        val headerBuf = ByteBuffer.wrap(bytes, 0, 127).order(ByteOrder.LITTLE_ENDIAN)
-        val magic = ByteArray(7)
-        headerBuf.get(magic)
-        val magicStr = String(magic, Charsets.US_ASCII)
-        val version = headerBuf.get().toInt() and 0xFF
-        if (magicStr != "PMTiles" || version != 3) {
-            return PmTilesHeader(0L, 0, 0L, 0, 0L, 2, 2, 1, fallbackMeta)
-        }
-        val rootOffset = headerBuf.long
-        val rootLength = headerBuf.long.toInt().coerceAtLeast(0)
-        headerBuf.long // metadataOffset
-        headerBuf.long // metadataLength
-        val leafOffset = headerBuf.long
-        val leafLength = headerBuf.long.toInt().coerceAtLeast(0)
-        val tileDataOffset = headerBuf.long
-        headerBuf.long // tileDataLength
-
-        headerBuf.position(97)
-        val internalComp = headerBuf.get().toInt() and 0xFF
-        val tileComp = headerBuf.get().toInt() and 0xFF
-        val tileType = headerBuf.get().toInt() and 0xFF
-        val minZoom = headerBuf.get().toInt() and 0xFF
-        val maxZoom = headerBuf.get().toInt() and 0xFF
-        val minLonE7 = headerBuf.int
-        val minLatE7 = headerBuf.int
-        val maxLonE7 = headerBuf.int
-        val maxLatE7 = headerBuf.int
-        val centerZoom = headerBuf.get().toInt() and 0xFF
-        val centerLonE7 = headerBuf.int
-        val centerLatE7 = headerBuf.int
-
-        val meta = PmTilesMetadata(
-            minZoom = minZoom,
-            maxZoom = maxZoom,
-            minLat = minLatE7 / 1e7,
-            minLng = minLonE7 / 1e7,
-            maxLat = maxLatE7 / 1e7,
-            maxLng = maxLonE7 / 1e7,
-            centerZoom = centerZoom.coerceIn(minZoom, maxZoom),
-            centerLat = centerLatE7 / 1e7,
-            centerLng = centerLonE7 / 1e7,
-            fileSizeBytes = totalSize,
-            tileCompression = tileComp,
-            tileType = tileType
-        )
-        return PmTilesHeader(
-            rootOffset = rootOffset,
-            rootLength = rootLength,
-            leafOffset = leafOffset,
-            leafLength = leafLength,
-            tileDataOffset = tileDataOffset,
-            internalCompression = internalComp,
-            tileCompression = tileComp,
-            tileType = tileType,
-            metadata = meta
-        )
-    }
+    private fun parseHeaderObject(bytes: ByteArray, totalSize: Long): PmTilesHeader =
+        parsePmTilesHeaderBytes(bytes, totalSize)
 
     fun stop() {
-        runCatching { server?.stop(100, 300) }
-        server = null
-        currentPort = 0
-        currentSource = null
-        currentIndex = null
+        synchronized(serverLock) {
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            runCatching { acceptThread?.interrupt() }
+            acceptThread = null
+            runCatching { workerExecutor?.shutdownNow() }
+            workerExecutor = null
+            currentPort = 0
+            currentSource = null
+            currentIndex = null
+        }
     }
 }
 

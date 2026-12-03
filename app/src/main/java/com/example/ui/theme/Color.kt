@@ -2,31 +2,41 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Core OSP Field Palette
+// Core OSP Field Palette (Material 3 Tonal Roles)
 val ObsidianBg = Color(0xFF0B111E)
-val ObsidianSurface = Color(0xFF141E33)
-val ObsidianSurfaceHigh = Color(0xFF1E2C47)
-val ObsidianBorder = Color(0xFF3E5680)
+val ObsidianSurface = Color(0xFF0F1726)
+val ObsidianSurfaceLowest = Color(0xFF080D17)
+val ObsidianSurfaceLow = Color(0xFF131C2E)
+val ObsidianSurfaceContainer = Color(0xFF182237)
+val ObsidianSurfaceHigh = Color(0xFF202D46)
+val ObsidianSurfaceHighest = Color(0xFF2B3A58)
+val ObsidianOutline = Color(0xFF51658B)
+val ObsidianOutlineVariant = Color(0xFF2E3E5C)
 
-val DaylightBg = Color(0xFFF3F6FA)
-val DaylightSurface = Color(0xFFFFFFFF)
-val DaylightSurfaceHigh = Color(0xFFE6ECF5)
-val DaylightBorder = Color(0xFFCBD5E1)
+val DaylightBg = Color(0xFFF4F7FB)
+val DaylightSurface = Color(0xFFF8FAFE)
+val DaylightSurfaceLowest = Color(0xFFFFFFFF)
+val DaylightSurfaceLow = Color(0xFFF0F4FA)
+val DaylightSurfaceContainer = Color(0xFFE9EFF8)
+val DaylightSurfaceHigh = Color(0xFFE1E8F3)
+val DaylightSurfaceHighest = Color(0xFFD8E1EE)
+val DaylightOutline = Color(0xFF6E7D95)
+val DaylightOutlineVariant = Color(0xFFC4CEDE)
 
 val OpticalCyan = Color(0xFF00E5FF)
-val OpticalCyanDark = Color(0xFF0284C7)
+val OpticalCyanDark = Color(0xFF00658B)
 val SignalAmber = Color(0xFFFFB300)
-val SignalAmberDark = Color(0xFFD97706)
+val SignalAmberDark = Color(0xFFB45309)
 val AlertCrimson = Color(0xFFFF3D57)
-val AlertCrimsonDark = Color(0xFFDC2626)
+val AlertCrimsonDark = Color(0xFFC81E32)
 val FiberEmerald = Color(0xFF00E676)
-val FiberEmeraldDark = Color(0xFF059669)
+val FiberEmeraldDark = Color(0xFF047857)
 val MutedGray = Color(0xFF9E9E9E)
 
-val TextOnDarkPrimary = Color(0xFFF8FAFC)
-val TextOnDarkSecondary = Color(0xFFCBD5E1)
-val TextOnLightPrimary = Color(0xFF0F172A)
-val TextOnLightSecondary = Color(0xFF475569)
+val TextOnDarkPrimary = Color(0xFFF4F7FC)
+val TextOnDarkSecondary = Color(0xFFC2CEE0)
+val TextOnLightPrimary = Color(0xFF101828)
+val TextOnLightSecondary = Color(0xFF475467)
 
 // High-Contrast OSP Fiber Route Color Swatches
 val FiberPaletteColors: List<Pair<String, String>> = listOf(

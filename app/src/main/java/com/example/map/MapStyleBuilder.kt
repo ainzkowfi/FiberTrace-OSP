@@ -73,10 +73,10 @@ object MapStyleBuilder {
                         put(
                             "bounds",
                             JSONArray().apply {
-                                put(sourceMetadata.minLng)
-                                put(sourceMetadata.minLat)
-                                put(sourceMetadata.maxLng)
-                                put(sourceMetadata.maxLat)
+                                put(sourceMetadata.tileCoverageMinLng)
+                                put(sourceMetadata.tileCoverageMinLat)
+                                put(sourceMetadata.tileCoverageMaxLng)
+                                put(sourceMetadata.tileCoverageMaxLat)
                             }
                         )
                     }

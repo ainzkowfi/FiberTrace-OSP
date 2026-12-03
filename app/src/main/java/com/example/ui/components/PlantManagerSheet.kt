@@ -1,40 +1,57 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Badge
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -44,18 +61,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.db.AssetPinEntity
 import com.example.data.db.FiberRouteEntity
 import com.example.data.db.FiberRouteWithDetails
 import com.example.data.db.RepairLogEntity
 import com.example.data.db.RepairType
 import com.example.geo.GeoMath
-import com.example.ui.theme.SignalAmber
 import com.example.ui.theme.TabularMonoSmall
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,30 +109,34 @@ fun PlantManagerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        modifier = Modifier.testTag("plant_manager_sheet")
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        contentWindowInsets = { WindowInsets(0) },
+        modifier = Modifier
+            .statusBarsPadding()
+            .displayCutoutPadding()
+            .testTag("plant_manager_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                )
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("Plant Manager", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        "${routes.size} routes • ${pins.size} pins • ${repairs.size} repairs",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                OutlinedButton(
+                Text("Plant Manager", style = MaterialTheme.typography.headlineSmall)
+                FilledTonalButton(
                     onClick = { onSetAllVisibility(!anyVisible) },
+                    shape = CircleShape,
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("master_visibility_toggle")
@@ -127,7 +151,10 @@ fun PlantManagerSheet(
             }
 
             Spacer(Modifier.height(12.dp))
-            TabRow(selectedTabIndex = selectedTab) {
+            PrimaryTabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = Color.Transparent
+            ) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
@@ -148,11 +175,12 @@ fun PlantManagerSheet(
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 200.dp, max = 420.dp),
+                    .weight(1f, fill = false)
+                    .heightIn(min = 180.dp, max = 420.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -160,21 +188,26 @@ fun PlantManagerSheet(
                     0 -> {
                         if (routes.isEmpty()) {
                             item {
-                                EmptyPlantHint("No fiber routes mapped yet. Tap + to start drawing.")
+                                EmptyPlantHint(
+                                    icon = Icons.Default.Route,
+                                    message = "No routes yet",
+                                    tip = "Tap Add -> Draw Route to trace a fiber line."
+                                )
                             }
                         } else {
                             items(routes, key = { it.route.uuid }) { details ->
                                 val r = details.route
                                 Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .clip(RoundedCornerShape(20.dp))
                                         .clickable { onFocusRoute(details) }
                                         .testTag("manager_route_${r.uuid}")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         ColorSwatchDot(r.colorHex, size = 18.dp)
@@ -190,27 +223,29 @@ fun PlantManagerSheet(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                             if (details.repairCount > 0) {
-                                                Spacer(Modifier.height(4.dp))
+                                                Spacer(Modifier.height(6.dp))
                                                 Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = SignalAmber.copy(alpha = 0.2f),
-                                                    modifier = Modifier.clickable { onOpenRepairHistory(r.uuid) }
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .clickable { onOpenRepairHistory(r.uuid) }
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Icon(
                                                             Icons.Default.History,
                                                             contentDescription = null,
-                                                            tint = SignalAmber,
-                                                            modifier = Modifier.height(14.dp)
+                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.size(14.dp)
                                                         )
                                                         Spacer(Modifier.width(4.dp))
                                                         Text(
                                                             "${details.repairCount} Repairs",
                                                             style = MaterialTheme.typography.labelSmall,
-                                                            color = SignalAmber
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer
                                                         )
                                                     }
                                                 }
@@ -257,20 +292,29 @@ fun PlantManagerSheet(
                     }
                     1 -> {
                         if (pins.isEmpty()) {
-                            item { EmptyPlantHint("No asset pins placed yet (OLT, NAP, Splice Closures).") }
+                            item {
+                                EmptyPlantHint(
+                                    icon = Icons.Default.Place,
+                                    message = "No pins yet",
+                                    tip = "Tap Add -> Drop Pin to mark closures, NAPs, or coils."
+                                )
+                            }
                         } else {
                             items(pins, key = { it.uuid }) { pin ->
                                 Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         val assetEnum = com.example.data.db.AssetType.entries.find { it.name == pin.assetType }
-                                        Badge(containerColor = MaterialTheme.colorScheme.primary) {
+                                        Badge(
+                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                        ) {
                                             Text(assetEnum?.shortCode ?: pin.assetType.take(4))
                                         }
                                         Spacer(Modifier.width(12.dp))
@@ -313,7 +357,13 @@ fun PlantManagerSheet(
                     }
                     else -> {
                         if (repairs.isEmpty()) {
-                            item { EmptyPlantHint("No repairs logged yet.") }
+                            item {
+                                EmptyPlantHint(
+                                    icon = Icons.Default.Build,
+                                    message = "No repairs yet",
+                                    tip = "Tap Add -> Log Repair to snap splices onto a line."
+                                )
+                            }
                         } else {
                             items(repairs, key = { it.uuid }) { repair ->
                                 val routeName = routes.find { it.route.uuid == repair.routeUuid }?.route?.name ?: "Unknown Route"
@@ -323,19 +373,28 @@ fun PlantManagerSheet(
                                     "@ ${GeoMath.formatCompactMeters(repair.startChainageMeters)}"
                                 }
                                 Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(20.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(12.dp),
+                                        modifier = Modifier.padding(14.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            Icons.Default.Build,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.error
-                                        )
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.errorContainer)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Build,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                         Spacer(Modifier.width(12.dp))
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text("$routeName $spanText", style = MaterialTheme.typography.titleSmall)
@@ -383,19 +442,51 @@ fun PlantManagerSheet(
 }
 
 @Composable
-private fun EmptyPlantHint(message: String) {
+private fun EmptyPlantHint(
+    icon: ImageVector,
+    message: String,
+    tip: String = ""
+) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(20.dp)
-        )
+        Row(
+            modifier = Modifier.padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (tip.isNotBlank()) {
+                    Text(
+                        text = tip,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -406,41 +497,65 @@ fun RepairHistoryModal(
     onDismiss: () -> Unit,
     onShareRepairQr: (RepairLogEntity) -> Unit
 ) {
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
             modifier = Modifier
+                .safeDrawingPadding()
+                .padding(16.dp)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .testTag("repair_history_modal")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Span Health: $routeName", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "${repairs.size} chronological repair(s) logged on this fiber.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(routeName, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            "${repairs.size} repairs",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 LazyColumn(
                     modifier = Modifier.heightIn(max = 340.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (repairs.isEmpty()) {
-                        item { EmptyPlantHint("Clean span — zero historical cuts or splices.") }
+                        item {
+                            EmptyPlantHint(
+                                icon = Icons.Default.Build,
+                                message = "No repairs logged"
+                            )
+                        }
                     } else {
                         items(repairs.sortedByDescending { it.repairedAt }, key = { it.uuid }) { r ->
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(12.dp),
+                                        .padding(14.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
@@ -466,9 +581,10 @@ fun RepairHistoryModal(
                 }
                 Button(
                     onClick = onDismiss,
+                    shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .height(50.dp)
                         .testTag("close_repair_history_button")
                 ) {
                     Text("Close")

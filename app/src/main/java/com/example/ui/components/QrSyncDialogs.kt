@@ -20,16 +20,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -40,16 +43,22 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -90,6 +99,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun QrExportDialog(
@@ -117,59 +127,86 @@ fun QrExportDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
             modifier = Modifier
+                .safeDrawingPadding()
+                .padding(16.dp)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
                 .testTag("qr_export_dialog")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.QrCode2,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(title, style = MaterialTheme.typography.titleLarge)
                         Text(
                             if (packetSet.isAnimated) {
-                                "Animated Sync Loop (${packetSet.frames.size} frames • 5 FPS)"
+                                "${packetSet.frames.size} frames • 5 FPS"
                             } else {
-                                "Static QR (${packetSet.compressedBytesCount} B GZIP)"
+                                "${packetSet.compressedBytesCount} B"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = onDismiss) {
+                    FilledTonalIconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "Close QR export")
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.85f)
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White)
-                        .padding(10.dp),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(0.86f)
                 ) {
-                    val bmp = bitmaps.getOrNull(frameIndex)
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "FiberTrace sync QR code frame ${frameIndex + 1}",
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        CircularProgressIndicator()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(10.dp)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White)
+                            .padding(10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = bitmaps.getOrNull(frameIndex)
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "FiberTrace sync QR code frame ${frameIndex + 1}",
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            CircularProgressIndicator()
+                        }
                     }
                 }
 
@@ -189,12 +226,17 @@ fun QrExportDialog(
                             )
                             Text(
                                 "${packetSet.compressedBytesCount} B compressed",
-                                style = TabularMonoSmall
+                                style = TabularMonoSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         LinearProgressIndicator(
                             progress = { (frameIndex + 1).toFloat() / packetSet.frames.size.coerceAtLeast(1) },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(CircleShape),
+                            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                         )
                     }
                 }
@@ -204,11 +246,12 @@ fun QrExportDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (packetSet.isAnimated) {
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = { isPlaying = !isPlaying },
+                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(52.dp)
+                                .height(48.dp)
                         ) {
                             Icon(
                                 if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -220,9 +263,10 @@ fun QrExportDialog(
                     }
                     Button(
                         onClick = onExportFileClick,
+                        shape = CircleShape,
                         modifier = Modifier
                             .weight(1.2f)
-                            .height(52.dp)
+                            .height(48.dp)
                             .testTag("export_wisp_file_button")
                     ) {
                         Icon(Icons.Default.FileUpload, contentDescription = null)
@@ -270,8 +314,7 @@ fun QrScannerDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .testTag("qr_scanner_dialog")
     ) {
         // Top Header Bar
@@ -283,25 +326,39 @@ fun QrScannerDialog(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color.White.copy(alpha = 0.12f)
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                tonalElevation = 4.dp
             ) {
-                Text(
-                    text = "Scan Static or Animated QR",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.QrCode2,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Scan QR",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
             }
-            IconButton(
+            FilledTonalIconButton(
                 onClick = onDismiss,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.14f))
                     .testTag("close_scanner_button")
             ) {
-                Icon(Icons.Default.Close, contentDescription = "Close scanner", tint = Color.White)
+                Icon(Icons.Default.Close, contentDescription = "Close scanner")
             }
         }
 
@@ -311,8 +368,8 @@ fun QrScannerDialog(
                 .weight(1f)
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF0E141F))
+                .clip(RoundedCornerShape(28.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
         ) {
             if (hasCameraPermission) {
                 val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
@@ -323,21 +380,33 @@ fun QrScannerDialog(
                             .build()
                     )
                 }
+                val isDisposed = remember { AtomicBoolean(false) }
+                var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+                var boundPreview by remember { mutableStateOf<Preview?>(null) }
 
                 DisposableEffect(Unit) {
                     onDispose {
+                        isDisposed.set(true)
+                        runCatching { boundPreview?.surfaceProvider = null }
+                        runCatching { boundProvider?.unbindAll() }
+                        boundPreview = null
+                        boundProvider = null
                         cameraExecutor.shutdown()
-                        barcodeScanner.close()
+                        runCatching { barcodeScanner.close() }
                     }
                 }
 
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        val previewView = PreviewView(ctx)
+                        val previewView = PreviewView(ctx).apply {
+                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        }
                         val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                         cameraProviderFuture.addListener({
-                            val provider = cameraProviderFuture.get()
+                            if (isDisposed.get()) return@addListener
+                            val provider = runCatching { cameraProviderFuture.get() }.getOrNull()
+                                ?: return@addListener
                             val preview = Preview.Builder().build().also {
                                 it.surfaceProvider = previewView.surfaceProvider
                             }
@@ -345,6 +414,10 @@ fun QrScannerDialog(
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .build()
                             analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+                                if (isDisposed.get()) {
+                                    imageProxy.close()
+                                    return@setAnalyzer
+                                }
                                 val mediaImage = imageProxy.image
                                 if (mediaImage != null) {
                                     val inputImage = InputImage.fromMediaImage(
@@ -353,8 +426,10 @@ fun QrScannerDialog(
                                     )
                                     barcodeScanner.process(inputImage)
                                         .addOnSuccessListener { barcodes ->
-                                            barcodes.firstOrNull()?.rawValue?.let { raw ->
-                                                onQrDetected(raw)
+                                            if (!isDisposed.get()) {
+                                                barcodes.firstOrNull()?.rawValue?.let { raw ->
+                                                    onQrDetected(raw)
+                                                }
                                             }
                                         }
                                         .addOnCompleteListener {
@@ -372,9 +447,16 @@ fun QrScannerDialog(
                                     preview,
                                     analysis
                                 )
+                                boundProvider = provider
+                                boundPreview = preview
                             }
                         }, ContextCompat.getMainExecutor(ctx))
                         previewView
+                    },
+                    onRelease = {
+                        isDisposed.set(true)
+                        runCatching { boundPreview?.surfaceProvider = null }
+                        runCatching { boundProvider?.unbindAll() }
                     }
                 )
 
@@ -405,12 +487,16 @@ fun QrScannerDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        "Camera Permission Needed for Offline QR Sync",
+                        "Camera access needed to scan QR",
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium
                     )
-                    Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
-                        Text("Grant Camera Permission")
+                    Button(
+                        onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) },
+                        shape = CircleShape,
+                        modifier = Modifier.height(48.dp)
+                    ) {
+                        Text("Grant Camera")
                     }
                 }
             }
@@ -420,8 +506,8 @@ fun QrScannerDialog(
 
         // Dedicated Anchored Bottom Progress Ring & File Fallback Bar
         Surface(
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = MaterialTheme.colorScheme.onSurface,
             tonalElevation = 6.dp,
             modifier = Modifier.fillMaxWidth()
@@ -437,7 +523,8 @@ fun QrScannerDialog(
                     CircularProgressIndicator(
                         progress = { scanProgress.progressFraction },
                         modifier = Modifier.fillMaxSize(),
-                        strokeWidth = 5.5.dp
+                        strokeWidth = 5.5.dp,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                     )
                     val pct = (scanProgress.progressFraction * 100).toInt()
                     Text("$pct%", style = TabularMonoSmall)
@@ -445,9 +532,9 @@ fun QrScannerDialog(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         if (scanProgress.totalCount > 1) {
-                            "Captured ${scanProgress.receivedCount} / ${scanProgress.totalCount} frames"
+                            "${scanProgress.receivedCount} / ${scanProgress.totalCount} frames"
                         } else {
-                            "Point camera at teammate's QR"
+                            "Align QR in frame"
                         },
                         style = MaterialTheme.typography.titleSmall
                     )
@@ -459,16 +546,17 @@ fun QrScannerDialog(
                         )
                     } else {
                         Text(
-                            "Or import a .wisp sync bundle below",
+                            "Or import a .wisp file",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = onImportFileClick,
+                    shape = CircleShape,
                     modifier = Modifier
-                        .height(52.dp)
+                        .height(48.dp)
                         .testTag("import_wisp_file_button")
                 ) {
                     Icon(Icons.Default.FileDownload, contentDescription = null)
@@ -480,6 +568,7 @@ fun QrScannerDialog(
     }
 }
 
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConflictReviewDialog(
     preview: ImportPreview,
@@ -492,31 +581,36 @@ fun ConflictReviewDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
             modifier = Modifier
-                .fillMaxWidth()
+                .safeDrawingPadding()
                 .padding(16.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth()
                 .testTag("conflict_review_dialog")
         ) {
             Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Pre-Import Review & Sync Gate", style = MaterialTheme.typography.headlineSmall)
-                Text(
-                    "From ${preview.bundle.exportedBy} • ${preview.bundle.scopeLabel}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Review Import", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        "From ${preview.bundle.exportedBy} • ${preview.bundle.scopeLabel}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
@@ -526,7 +620,8 @@ fun ConflictReviewDialog(
                         )
                         Text(
                             "${preview.updatedRoutesCount + preview.updatedPinsCount + preview.updatedRepairsCount} Updates • ${preview.deletedItemsCount} Deleted Items • ${preview.conflicts.size} Conflicts",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -547,13 +642,13 @@ fun ConflictReviewDialog(
                     ) {
                         items(preview.conflicts, key = { it.id }) { conflict ->
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
                                         "${conflict.entityType.label}: ${conflict.title}",
@@ -564,11 +659,11 @@ fun ConflictReviewDialog(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Column(modifier = Modifier.padding(8.dp)) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
                                                 Text("Your Version", style = MaterialTheme.typography.labelMedium)
                                                 Text(conflict.localSummary, style = MaterialTheme.typography.bodySmall)
                                                 Text(
@@ -579,11 +674,11 @@ fun ConflictReviewDialog(
                                             }
                                         }
                                         Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
                                             modifier = Modifier.weight(1f)
                                         ) {
-                                            Column(modifier = Modifier.padding(8.dp)) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
                                                 Text(
                                                     if (conflict.incomingIsNewer) "Scanned (Newer)" else "Scanned QR",
                                                     style = MaterialTheme.typography.labelMedium,
@@ -598,17 +693,21 @@ fun ConflictReviewDialog(
                                             }
                                         }
                                     }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    val entries = ConflictResolutionChoice.entries
+                                    SingleChoiceSegmentedButtonRow(
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        ConflictResolutionChoice.entries.forEach { choice ->
-                                            FilterChip(
+                                        entries.forEachIndexed { index, choice ->
+                                            SegmentedButton(
                                                 selected = conflict.choice == choice,
                                                 onClick = { onUpdateChoice(conflict.id, choice) },
-                                                label = { Text(choice.label, maxLines = 1) },
-                                                modifier = Modifier.weight(1f)
-                                            )
+                                                shape = SegmentedButtonDefaults.itemShape(
+                                                    index = index,
+                                                    count = entries.size
+                                                )
+                                            ) {
+                                                Text(choice.label, maxLines = 1)
+                                            }
                                         }
                                     }
                                 }
@@ -616,10 +715,11 @@ fun ConflictReviewDialog(
                         }
                     }
                 } else {
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Text(
-                        "Zero conflicts detected. Ready to merge cleanly into your offline database.",
-                        style = MaterialTheme.typography.bodyMedium
+                        "No conflicts. Ready to import.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -629,18 +729,20 @@ fun ConflictReviewDialog(
                 ) {
                     OutlinedButton(
                         onClick = onCancel,
+                        shape = CircleShape,
                         modifier = Modifier
                             .weight(1f)
-                            .height(56.dp)
+                            .height(48.dp)
                             .testTag("cancel_import_button")
                     ) { Text("Cancel") }
                     Button(
                         onClick = onConfirmImport,
+                        shape = CircleShape,
                         modifier = Modifier
                             .weight(1.4f)
-                            .height(56.dp)
+                            .height(48.dp)
                             .testTag("confirm_import_button")
-                    ) { Text("Confirm & Import") }
+                    ) { Text("Import") }
                 }
             }
         }

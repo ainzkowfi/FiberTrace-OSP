@@ -12,6 +12,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -23,28 +26,34 @@ import com.example.viewmodel.FiberPlantViewModel
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val lightScrim = Color.argb(0xCC, 0xF3, 0xF6, 0xFA)
+        val darkScrim = Color.argb(0xCC, 0x0B, 0x11, 0x1E)
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.dark(darkScrim),
+            navigationBarStyle = SystemBarStyle.dark(darkScrim)
         )
         setContent {
             val viewModel: FiberPlantViewModel = viewModel()
             val state by viewModel.uiState.collectAsStateWithLifecycle()
             val isDark = state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE
+            var lastAppliedDark by remember { mutableStateOf(true) }
 
             LaunchedEffect(isDark) {
-                enableEdgeToEdge(
-                    statusBarStyle = if (isDark) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    },
-                    navigationBarStyle = if (isDark) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    }
-                )
+                if (isDark != lastAppliedDark) {
+                    lastAppliedDark = isDark
+                    enableEdgeToEdge(
+                        statusBarStyle = if (isDark) {
+                            SystemBarStyle.dark(darkScrim)
+                        } else {
+                            SystemBarStyle.light(lightScrim, darkScrim)
+                        },
+                        navigationBarStyle = if (isDark) {
+                            SystemBarStyle.dark(darkScrim)
+                        } else {
+                            SystemBarStyle.light(lightScrim, darkScrim)
+                        }
+                    )
+                }
             }
 
             val locationPermissionLauncher = rememberLauncherForActivityResult(

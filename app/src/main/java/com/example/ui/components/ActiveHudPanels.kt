@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
@@ -38,11 +39,9 @@ import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -68,11 +67,8 @@ import com.example.data.db.RepairType
 import com.example.geo.GeoMath
 import com.example.geo.LatLngPoint
 import com.example.location.GpsTelemetry
-import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.FiberEmerald
 import com.example.ui.theme.InterFamily
-import com.example.ui.theme.OpticalCyan
-import com.example.ui.theme.SignalAmber
 import com.example.ui.theme.TabularMonoMedium
 import com.example.ui.theme.TabularMonoSmall
 import com.example.viewmodel.DrawingInputMode
@@ -83,20 +79,24 @@ import com.example.viewmodel.RouteEditSession
 import kotlin.math.abs
 
 // ============================================================================
-// TOP FLOATING READ-ONLY INFO CARDS (Zero Action Buttons — Pure Data & Context)
+// TOP FLOATING READ-ONLY INFO CARDS (Material 3 Tonal Cards — Pure Data)
 // ============================================================================
 
 @Composable
 private fun TopInfoSurface(
-    borderColor: Color = MaterialTheme.colorScheme.outline,
+    accentColor: Color? = null,
     testTag: String,
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(
+            width = if (accentColor != null) 1.dp else 0.5.dp,
+            color = accentColor?.copy(alpha = 0.65f)
+                ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
         tonalElevation = 4.dp,
         shadowElevation = 6.dp,
         modifier = Modifier
@@ -105,8 +105,8 @@ private fun TopInfoSurface(
             .testTag(testTag)
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             content()
         }
@@ -135,45 +135,63 @@ internal fun TopDrawingInfoCard(session: DrawingSession) {
                     session.inputMode == DrawingInputMode.GPS_DRIVE -> "DRIVE"
                     else -> "MANUAL"
                 },
-                accentColor = if (session.inputMode == DrawingInputMode.GPS_DRIVE && !session.gpsPaused) {
-                    FiberEmerald
+                containerColor = if (session.inputMode == DrawingInputMode.GPS_DRIVE && !session.gpsPaused) {
+                    MaterialTheme.colorScheme.tertiaryContainer
                 } else {
-                    MaterialTheme.colorScheme.primary
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                contentColor = if (session.inputMode == DrawingInputMode.GPS_DRIVE && !session.gpsPaused) {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onPrimaryContainer
                 }
             )
             StatusBadgeChip(
                 text = "${session.vertices.size} dots",
-                accentColor = OpticalCyan
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                contentColor = MaterialTheme.colorScheme.onSurface
             )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "PHYSICAL MAP",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                RollingOdometerText(
-                    text = GeoMath.formatCompactMeters(session.physicalMeters),
-                    style = TabularMonoMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        "PHYSICAL MAP",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    RollingOdometerText(
+                        text = GeoMath.formatCompactMeters(session.physicalMeters),
+                        style = TabularMonoMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "OPTICAL (+${session.slackPercent}%)",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                RollingOdometerText(
-                    text = GeoMath.formatCompactMeters(session.opticalMeters),
-                    style = TabularMonoMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        "OPTICAL (+${session.slackPercent}%)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    )
+                    RollingOdometerText(
+                        text = GeoMath.formatCompactMeters(session.opticalMeters),
+                        style = TabularMonoMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
     }
@@ -197,7 +215,8 @@ internal fun TopEditRouteInfoCard(edit: RouteEditSession) {
             )
             StatusBadgeChip(
                 text = "${edit.vertices.size} dots",
-                accentColor = MaterialTheme.colorScheme.primary
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             )
             RollingOdometerText(
                 text = GeoMath.formatCompactMeters(edit.physicalMeters),
@@ -207,11 +226,11 @@ internal fun TopEditRouteInfoCard(edit: RouteEditSession) {
         }
         Text(
             text = if (edit.selectedVertexIndex != null) {
-                "Dot #${edit.selectedVertexIndex + 1} selected — aim crosshair and tap Move Here"
+                "Dot #${edit.selectedVertexIndex + 1} selected"
             } else {
-                "Tap any route dot on the map to select and reposition it"
+                "Tap a dot to select"
             },
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -229,7 +248,11 @@ internal fun TopEditPinInfoCard(pin: AssetPinEntity) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            StatusBadgeChip(text = typeLabel, accentColor = FiberEmerald)
+            StatusBadgeChip(
+                text = typeLabel,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+            )
             Text(
                 text = pin.label,
                 style = MaterialTheme.typography.titleSmall,
@@ -244,11 +267,11 @@ internal fun TopEditPinInfoCard(pin: AssetPinEntity) {
             )
         }
         val loopText = if (pin.loopMeters > 0.0) {
-            "Service coil +${GeoMath.formatCompactMeters(pin.loopMeters)} • "
+            "Loop +${GeoMath.formatCompactMeters(pin.loopMeters)} • "
         } else ""
         Text(
-            text = "${loopText}Aim center crosshair to relocate pin or update info",
-            style = MaterialTheme.typography.labelSmall,
+            text = "${loopText}Aim crosshair to move",
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -261,20 +284,23 @@ internal fun TopRepairPickInfoCard(session: RepairPickSession?) {
     val currentType = session?.repairType ?: RepairType.POINT_SPLICE
     val statusLine = when {
         currentType == RepairType.REPLACED_SPAN && session?.pointA != null ->
-            "Point A locked on ${session.pointA.routeWithDetails.route.name} — aim crosshair at Point B"
+            "Point A: ${session.pointA.routeWithDetails.route.name} • Aim Point B"
         currentType == RepairType.REPLACED_SPAN ->
-            "Aim crosshair within 50m of fiber for Span Start (Point A)"
+            "Aim near fiber for Span Start (Point A)"
         else ->
-            "Aim crosshair within 50m of a fiber line or snap live GPS"
+            "Aim within 50m of fiber or snap GPS"
     }
-    TopInfoSurface(borderColor = SignalAmber, testTag = "top_repair_info_card") {
+    TopInfoSurface(
+        accentColor = MaterialTheme.colorScheme.secondary,
+        testTag = "top_repair_info_card"
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Magnetic Snap Repair (50m)",
+                text = "Snap Repair",
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -282,14 +308,15 @@ internal fun TopRepairPickInfoCard(session: RepairPickSession?) {
             )
             StatusBadgeChip(
                 text = if (currentType == RepairType.REPLACED_SPAN) "SPAN A->B" else "SPLICE",
-                accentColor = SignalAmber
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             )
         }
         Text(
             text = statusLine,
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -315,7 +342,10 @@ internal fun TopOtdrInfoCard(
         else -> "${GeoMath.formatCompactMeters(deltaMeters ?: 0.0)} PAST"
     }
 
-    TopInfoSurface(borderColor = AlertCrimson, testTag = "top_otdr_info_card") {
+    TopInfoSurface(
+        accentColor = MaterialTheme.colorScheme.error,
+        testTag = "top_otdr_info_card"
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -332,49 +362,78 @@ internal fun TopOtdrInfoCard(
             if (offRoute && snap != null) {
                 StatusBadgeChip(
                     text = "OFF ROUTE (${GeoMath.formatCompactMeters(snap.distanceMeters)})",
-                    accentColor = AlertCrimson
+                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("CURRENT MARK", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                RollingOdometerText(
-                    text = currentChainage?.let { GeoMath.formatCompactMeters(it) } ?: "No GPS Fix",
-                    style = TabularMonoMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        "CURRENT MARK",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    RollingOdometerText(
+                        text = currentChainage?.let { GeoMath.formatCompactMeters(it) } ?: "No GPS Fix",
+                        style = TabularMonoMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text("FAULT COUNTDOWN", style = MaterialTheme.typography.labelSmall, color = AlertCrimson)
-                RollingOdometerText(
-                    text = countdownText,
-                    style = TabularMonoMedium,
-                    color = if (deltaMeters != null && deltaMeters <= 12.0) FiberEmerald else AlertCrimson
-                )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (deltaMeters != null && deltaMeters <= 12.0) {
+                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Text(
+                        "FAULT COUNTDOWN",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    RollingOdometerText(
+                        text = countdownText,
+                        style = TabularMonoMedium,
+                        color = if (deltaMeters != null && deltaMeters <= 12.0) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        }
+                    )
+                }
             }
         }
         if (otdr.insideLoopLabel != null) {
             Text(
-                "Fault inside Loop ${otdr.insideLoopLabel} (+${GeoMath.formatCompactMeters(otdr.offsetInsideLoopMeters)} into coil)",
+                "Inside Loop ${otdr.insideLoopLabel} (+${GeoMath.formatCompactMeters(otdr.offsetInsideLoopMeters)})",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color(0xFF9D4EDD)
             )
         } else if (otdr.passedLoopMeters > 0.0) {
             Text(
-                "Loop coils compensated: +${GeoMath.formatCompactMeters(otdr.passedLoopMeters)}",
+                "Loops: +${GeoMath.formatCompactMeters(otdr.passedLoopMeters)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary
             )
         }
         if (otdr.suspectRepairUuids.isNotEmpty()) {
             Text(
-                "${otdr.suspectRepairUuids.size} historical repair(s) within 100m highlighted in amber",
+                "${otdr.suspectRepairUuids.size} nearby repair(s) (<100m)",
                 style = MaterialTheme.typography.labelSmall,
-                color = SignalAmber
+                color = MaterialTheme.colorScheme.secondary
             )
         }
     }
@@ -404,7 +463,8 @@ internal fun TopRouteInspectionInfoCard(details: FiberRouteWithDetails) {
             )
             StatusBadgeChip(
                 text = "${details.repairCount}R • ${details.linkedPinCount}P",
-                accentColor = SignalAmber
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             )
         }
         Text(
@@ -421,16 +481,17 @@ internal fun TopRouteInspectionInfoCard(details: FiberRouteWithDetails) {
 internal fun TopPinInspectionInfoCard(pin: AssetPinEntity) {
     val typeEnum = AssetType.entries.find { it.name == pin.assetType }
     val typeLabel = typeEnum?.shortCode ?: pin.assetType
-    val loopPart = if (pin.loopMeters > 0.0) {
-        "Loop +${GeoMath.formatCompactMeters(pin.loopMeters)} • "
-    } else ""
     TopInfoSurface(testTag = "pin_inspection_card") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            StatusBadgeChip(text = typeLabel, accentColor = FiberEmerald)
+            StatusBadgeChip(
+                text = typeLabel,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+            )
             Text(
                 text = pin.label,
                 style = MaterialTheme.typography.titleSmall,
@@ -444,13 +505,22 @@ internal fun TopPinInspectionInfoCard(pin: AssetPinEntity) {
                 color = MaterialTheme.colorScheme.primary
             )
         }
-        Text(
-            text = "$loopPart${pin.notes.ifBlank { "No field notes" }}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        val detailText = buildString {
+            if (pin.loopMeters > 0.0) append("Loop +${GeoMath.formatCompactMeters(pin.loopMeters)}")
+            if (pin.notes.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(pin.notes)
+            }
+        }
+        if (detailText.isNotEmpty()) {
+            Text(
+                text = detailText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -459,7 +529,10 @@ internal fun TopRepairInspectionInfoCard(
     repair: RepairLogEntity,
     routeName: String
 ) {
-    TopInfoSurface(borderColor = SignalAmber, testTag = "repair_inspection_card") {
+    TopInfoSurface(
+        accentColor = MaterialTheme.colorScheme.secondary,
+        testTag = "repair_inspection_card"
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -480,7 +553,7 @@ internal fun TopRepairInspectionInfoCard(
         }
         Text(
             text = "${repair.cause} • ${repair.hardwareUsed} (${repair.otdrLossDb} dB) • ${formatTimestamp(repair.repairedAt)}",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -491,43 +564,48 @@ internal fun TopRepairInspectionInfoCard(
 @Composable
 private fun StatusBadgeChip(
     text: String,
-    accentColor: Color
+    containerColor: Color,
+    contentColor: Color
 ) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = accentColor.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f))
+        shape = CircleShape,
+        color = containerColor,
+        contentColor = contentColor
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = InterFamily,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold
             ),
-            color = accentColor,
+            color = contentColor,
             maxLines = 1,
-            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
         )
     }
 }
 
 // ============================================================================
-// BOTTOM ACTION DOCKS (Actions Only — Strict Primary -> Secondary -> Misc Hierarchy)
+// BOTTOM ACTION DOCKS (Material 3 Hierarchy: Filled -> Tonal/Outlined -> Tonal Strip)
 // ============================================================================
 
 @Composable
 private fun BottomActionDockContainer(
     testTag: String,
-    borderColor: Color = MaterialTheme.colorScheme.outline,
+    accentColor: Color? = null,
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = 6.dp,
+        border = BorderStroke(
+            width = if (accentColor != null) 1.dp else 0.5.dp,
+            color = accentColor?.copy(alpha = 0.65f)
+                ?: MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        ),
+        tonalElevation = 5.dp,
         shadowElevation = 8.dp,
         modifier = Modifier
             .widthIn(max = 580.dp)
@@ -535,8 +613,8 @@ private fun BottomActionDockContainer(
             .testTag(testTag)
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             content()
         }
@@ -545,13 +623,20 @@ private fun BottomActionDockContainer(
 
 @Composable
 private fun MiscUtilityStrip(content: @Composable RowScope.() -> Unit) {
-    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        content = content
-    )
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content
+        )
+    }
 }
 
 @Composable
@@ -567,15 +652,15 @@ private fun MiscActionButton(
 ) {
     val activeTint = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.34f)
-        selected -> MaterialTheme.colorScheme.primary
+        selected -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> tint
     }
     val bgColor = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+        MaterialTheme.colorScheme.secondaryContainer
     } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        Color.Transparent
     }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(14.dp)
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -601,7 +686,7 @@ private fun MiscActionButton(
                 style = MaterialTheme.typography.labelSmall.copy(
                     fontFamily = InterFamily,
                     fontSize = 10.sp,
-                    lineHeight = 11.sp,
+                    lineHeight = 12.sp,
                     fontWeight = FontWeight.SemiBold
                 ),
                 color = activeTint,
@@ -630,6 +715,7 @@ internal fun DrawingActionDock(
         if (session.inputMode == DrawingInputMode.MANUAL) {
             Button(
                 onClick = onDropCrosshair,
+                shape = CircleShape,
                 interactionSource = dropInteraction,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -644,6 +730,7 @@ internal fun DrawingActionDock(
         } else {
             Button(
                 onClick = onDropGps,
+                shape = CircleShape,
                 interactionSource = dropInteraction,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -664,6 +751,7 @@ internal fun DrawingActionDock(
         ) {
             OutlinedButton(
                 onClick = onCancel,
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -673,9 +761,10 @@ internal fun DrawingActionDock(
             }
             FilledTonalButton(
                 onClick = onSave,
+                shape = CircleShape,
                 colors = ButtonDefaults.filledTonalButtonColors(
-                    containerColor = FiberEmerald.copy(alpha = 0.22f),
-                    contentColor = FiberEmerald
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                 ),
                 modifier = Modifier
                     .weight(1.4f)
@@ -755,6 +844,7 @@ internal fun EditRouteActionDock(
         // 1. PRIMARY ACTION
         Button(
             onClick = onSave,
+            shape = CircleShape,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
@@ -772,12 +862,14 @@ internal fun EditRouteActionDock(
         ) {
             OutlinedButton(
                 onClick = onCancel,
+                shape = CircleShape,
                 modifier = Modifier.weight(1f).height(48.dp)
             ) {
                 Text("Cancel")
             }
             FilledTonalButton(
                 onClick = onMoveHere,
+                shape = CircleShape,
                 enabled = hasDot,
                 modifier = Modifier.weight(1.3f).height(48.dp)
             ) {
@@ -818,11 +910,12 @@ internal fun EditPinActionDock(
         // 1. PRIMARY ACTION
         Button(
             onClick = onEditDetails,
+            shape = CircleShape,
             modifier = Modifier.fillMaxWidth().height(50.dp)
         ) {
             Icon(Icons.Default.Edit, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Save / Edit Info")
+            Text("Edit Info")
         }
 
         // 2. SECONDARY ACTIONS
@@ -832,12 +925,14 @@ internal fun EditPinActionDock(
         ) {
             OutlinedButton(
                 onClick = onCancel,
+                shape = CircleShape,
                 modifier = Modifier.weight(1f).height(48.dp)
             ) {
                 Text("Cancel")
             }
             FilledTonalButton(
                 onClick = onMoveHere,
+                shape = CircleShape,
                 modifier = Modifier.weight(1.3f).height(48.dp)
             ) {
                 Icon(Icons.Default.MyLocation, contentDescription = null)
@@ -865,12 +960,13 @@ internal fun RepairPickActionDock(
 
     BottomActionDockContainer(
         testTag = "repair_pick_bottom_hud",
-        borderColor = SignalAmber
+        accentColor = MaterialTheme.colorScheme.secondary
     ) {
         // 1. PRIMARY ACTION
         val snapInteraction = remember { MutableInteractionSource() }
         Button(
             onClick = onSnapCrosshair,
+            shape = CircleShape,
             interactionSource = snapInteraction,
             modifier = Modifier
                 .fillMaxWidth()
@@ -890,12 +986,14 @@ internal fun RepairPickActionDock(
         ) {
             OutlinedButton(
                 onClick = onCancel,
+                shape = CircleShape,
                 modifier = Modifier.weight(1f).height(48.dp)
             ) {
                 Text("Cancel")
             }
             FilledTonalButton(
                 onClick = onSnapGps,
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1.3f)
                     .height(48.dp)
@@ -935,12 +1033,16 @@ internal fun OtdrActionDock(
 ) {
     BottomActionDockContainer(
         testTag = "otdr_drive_bottom_hud",
-        borderColor = AlertCrimson
+        accentColor = MaterialTheme.colorScheme.error
     ) {
         // 1. PRIMARY ACTION
         Button(
             onClick = onLogRepairAtFault,
-            colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
@@ -958,6 +1060,7 @@ internal fun OtdrActionDock(
         ) {
             OutlinedButton(
                 onClick = onExit,
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
@@ -969,6 +1072,7 @@ internal fun OtdrActionDock(
             }
             FilledTonalButton(
                 onClick = onCenterGps,
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1.2f)
                     .height(48.dp)
@@ -998,7 +1102,11 @@ internal fun RouteInspectionActionDock(
         // 1. PRIMARY ACTION
         Button(
             onClick = onLaunchOtdr,
-            colors = ButtonDefaults.buttonColors(containerColor = AlertCrimson),
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(50.dp)
@@ -1006,7 +1114,7 @@ internal fun RouteInspectionActionDock(
         ) {
             Icon(Icons.Default.Timeline, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("OTDR Fault Locate")
+            Text("OTDR Locate")
         }
 
         // 2. SECONDARY ACTIONS
@@ -1016,6 +1124,7 @@ internal fun RouteInspectionActionDock(
         ) {
             FilledTonalButton(
                 onClick = onOpenHistory,
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(1.2f)
                     .height(48.dp)
@@ -1027,6 +1136,7 @@ internal fun RouteInspectionActionDock(
             }
             FilledTonalButton(
                 onClick = onEdit,
+                shape = CircleShape,
                 modifier = Modifier.weight(1f).height(48.dp)
             ) {
                 Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1035,6 +1145,7 @@ internal fun RouteInspectionActionDock(
             }
             OutlinedButton(
                 onClick = onClose,
+                shape = CircleShape,
                 modifier = Modifier
                     .weight(0.9f)
                     .height(48.dp)
@@ -1081,11 +1192,12 @@ internal fun PinInspectionActionDock(
         // 1. PRIMARY ACTION
         Button(
             onClick = onEdit,
+            shape = CircleShape,
             modifier = Modifier.fillMaxWidth().height(50.dp)
         ) {
             Icon(Icons.Default.Edit, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text("Edit Pin Location & Info")
+            Text("Edit Pin")
         }
 
         // 2. SECONDARY + 3. MISC ACTIONS
@@ -1096,6 +1208,7 @@ internal fun PinInspectionActionDock(
         ) {
             OutlinedButton(
                 onClick = onClose,
+                shape = CircleShape,
                 modifier = Modifier.weight(1.1f).height(48.dp)
             ) {
                 Text("Done")
@@ -1127,11 +1240,12 @@ internal fun RepairInspectionActionDock(
 ) {
     BottomActionDockContainer(
         testTag = "repair_inspection_actions",
-        borderColor = SignalAmber
+        accentColor = MaterialTheme.colorScheme.secondary
     ) {
         // 1. PRIMARY ACTION
         Button(
             onClick = onShareQr,
+            shape = CircleShape,
             modifier = Modifier.fillMaxWidth().height(50.dp)
         ) {
             Icon(Icons.Default.QrCode2, contentDescription = null)
@@ -1147,6 +1261,7 @@ internal fun RepairInspectionActionDock(
         ) {
             OutlinedButton(
                 onClick = onClose,
+                shape = CircleShape,
                 modifier = Modifier.weight(1.1f).height(48.dp)
             ) {
                 Text("Done")
