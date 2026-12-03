@@ -167,6 +167,22 @@ jobs:
           echo "tag_name=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
 
+      - name: Remove stale APK assets from existing release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.apk.outputs.tag_name }}"
+          KEEP_FILE="${{ steps.apk.outputs.apk_filename }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            ASSETS=$(gh release view "$TAG" --json assets --jq '.assets[].name' || true)
+            for ASSET in $ASSETS; do
+              if [[ "$ASSET" == *.apk ]] && [ "$ASSET" != "$KEEP_FILE" ]; then
+                echo "Deleting stale APK asset: $ASSET"
+                gh release delete-asset "$TAG" "$ASSET" --yes || true
+              fi
+            done
+          fi
+
       - name: Publish Raw APK to GitHub Release
         uses: softprops/action-gh-release@v2
         env:
