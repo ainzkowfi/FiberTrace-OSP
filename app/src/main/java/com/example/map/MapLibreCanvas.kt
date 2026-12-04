@@ -3,6 +3,7 @@ package com.example.map
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
 import android.graphics.PointF
+import android.graphics.RectF
 import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -65,11 +66,14 @@ import org.maplibre.android.style.layers.PropertyFactory.textOpacity
 import org.maplibre.android.style.layers.PropertyFactory.textSize
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.VectorSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
+import org.maplibre.geojson.MultiLineString
 import org.maplibre.geojson.Point
 import kotlin.math.floor
+import kotlin.math.hypot
 
 data class MapCameraCommand(
     val id: Long,
@@ -151,6 +155,21 @@ private object LayerIds {
     const val LYR_GPS_DOT = "ft-lyr-gps-dot"
 }
 
+private val ROAD_RENDER_LAYER_IDS = arrayOf(
+    "pm-roads-major",
+    "pm-roads-medium",
+    "pm-roads-minor",
+    "roads-major",
+    "roads-minor"
+)
+
+class MapRoadFeatureProvider {
+    internal var queryFn: ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)? = null
+
+    fun queryRoadsBetween(a: LatLngPoint, b: LatLngPoint): List<List<LatLngPoint>> =
+        queryFn?.invoke(a, b).orEmpty()
+}
+
 @Composable
 fun MapLibreCanvas(
     modifier: Modifier = Modifier,
@@ -167,6 +186,7 @@ fun MapLibreCanvas(
     renderData: MapRenderData,
     pulseProgress: Float,
     cameraCommand: MapCameraCommand?,
+    roadFeatureProvider: MapRoadFeatureProvider? = null,
     onMapTap: (LatLngPoint, PointF) -> Unit,
     onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
     onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> }
@@ -415,6 +435,13 @@ fun MapLibreCanvas(
         }
     }
 
+    LaunchedEffect(mapInstance, mapView, roadFeatureProvider) {
+        val map = mapInstance ?: return@LaunchedEffect
+        roadFeatureProvider?.queryFn = { ptA, ptB ->
+            queryVectorRoadPolylines(map, mapView, ptA, ptB)
+        }
+    }
+
     AndroidView(
         modifier = modifier,
         factory = {
@@ -458,7 +485,7 @@ fun MapLibreCanvas(
                     isScrollGesturesEnabled = true
                     isDoubleTapGesturesEnabled = true
                     isQuickZoomGesturesEnabled = true
-                    isRotateGesturesEnabled = true
+                    isRotateGesturesEnabled = false
                     isTiltGesturesEnabled = true
                 }
                 map.setMinZoomPreference(minZ)
@@ -477,6 +504,7 @@ fun MapLibreCanvas(
                 map.cameraPosition = CameraPosition.Builder()
                     .target(LatLng(startLat, startLng))
                     .zoom(startZoom)
+                    .bearing(0.0)
                     .build()
 
                 map.addOnMapClickListener { latLng ->
@@ -504,9 +532,72 @@ fun MapLibreCanvas(
             mapView
         },
         onRelease = {
+            roadFeatureProvider?.queryFn = null
             lifecycleTracker.destroyOnce()
         }
     )
+}
+
+private fun queryVectorRoadPolylines(
+    map: MapLibreMap,
+    mapView: MapView,
+    pointA: LatLngPoint,
+    pointB: LatLngPoint
+): List<List<LatLngPoint>> {
+    val features = mutableListOf<Feature>()
+    val viewW = mapView.width.toFloat()
+    val viewH = mapView.height.toFloat()
+    if (viewW > 1f && viewH > 1f) {
+        val screenA = map.projection.toScreenLocation(LatLng(pointA.latitude, pointA.longitude))
+        val screenB = map.projection.toScreenLocation(LatLng(pointB.latitude, pointB.longitude))
+        val spanPx = hypot(screenB.x - screenA.x, screenB.y - screenA.y)
+        val padPx = maxOf(180f, spanPx * 0.45f)
+        val rect = RectF(
+            (minOf(screenA.x, screenB.x) - padPx).coerceIn(0f, viewW),
+            (minOf(screenA.y, screenB.y) - padPx).coerceIn(0f, viewH),
+            (maxOf(screenA.x, screenB.x) + padPx).coerceIn(0f, viewW),
+            (maxOf(screenA.y, screenB.y) + padPx).coerceIn(0f, viewH)
+        )
+        runCatching {
+            features.addAll(map.queryRenderedFeatures(rect, *ROAD_RENDER_LAYER_IDS))
+        }
+    }
+
+    // Supplement with underlying vector tile source features in loaded tiles (covers minor roads at lower zooms)
+    runCatching {
+        val vectorSource = map.style?.getSourceAs<VectorSource>("offline_pmtiles")
+        if (vectorSource != null) {
+            features.addAll(vectorSource.querySourceFeatures(arrayOf("roads", "transportation"), null))
+        }
+    }
+
+    if (features.isEmpty()) return emptyList()
+
+    val polylines = mutableListOf<List<LatLngPoint>>()
+    for (feature in features) {
+        val kind = runCatching {
+            if (feature.hasProperty("kind")) feature.getStringProperty("kind") else null
+        }.getOrNull()
+        val roadClass = runCatching {
+            if (feature.hasProperty("class")) feature.getStringProperty("class") else null
+        }.getOrNull()
+        if (kind == "rail" || kind == "ferry" || roadClass == "rail" || roadClass == "ferry") {
+            continue
+        }
+        when (val geom = feature.geometry()) {
+            is LineString -> {
+                val pts = geom.coordinates().map { LatLngPoint(it.latitude(), it.longitude()) }
+                if (pts.size >= 2) polylines.add(pts)
+            }
+            is MultiLineString -> {
+                geom.coordinates().forEach { line ->
+                    val pts = line.map { LatLngPoint(it.latitude(), it.longitude()) }
+                    if (pts.size >= 2) polylines.add(pts)
+                }
+            }
+        }
+    }
+    return polylines
 }
 
 private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode) {

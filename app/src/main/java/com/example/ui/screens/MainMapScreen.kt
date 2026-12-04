@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -128,6 +129,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -147,6 +149,7 @@ import com.example.geo.GeoMath
 import com.example.geo.LatLngPoint
 import com.example.map.MapLibreCanvas
 import com.example.map.MapRenderData
+import com.example.map.MapRoadFeatureProvider
 import com.example.ui.components.AssetPinDialog
 import com.example.ui.components.ColorSwatchDot
 import com.example.ui.components.ConflictReviewDialog
@@ -191,6 +194,8 @@ import com.example.viewmodel.MapInteractionMode
 import com.example.viewmodel.StatusFeedback
 import com.example.viewmodel.VisualBurst
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -198,6 +203,7 @@ import kotlin.math.roundToInt
 @Composable
 fun MainMapScreen(
     state: MainUiState,
+    toastEvents: Flow<String> = emptyFlow(),
     onImportPmtilesUri: (Uri) -> Unit,
     onSelectOfflineMap: (com.example.data.db.OfflineMapEntry) -> Unit,
     onDeleteOfflineMap: (com.example.data.db.OfflineMapEntry) -> Unit,
@@ -207,7 +213,7 @@ fun MainMapScreen(
     onSetTechName: (String) -> Unit,
     onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
     onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> },
-    onMapTap: (LatLngPoint, android.graphics.PointF) -> Unit,
+    onMapTap: (LatLngPoint, android.graphics.PointF, ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)?) -> Unit,
     onCenterGps: () -> Unit,
     onOpenRouteSetup: () -> Unit,
     onOpenEditRouteDetails: (FiberRouteWithDetails) -> Unit,
@@ -217,7 +223,7 @@ fun MainMapScreen(
     onSaveDetailsAndEditRouteDots: (String, String, String, String, Double) -> Unit,
     onSwitchDrawingMode: (DrawingInputMode) -> Unit,
     onToggleGpsPause: () -> Unit,
-    onDropDotCrosshair: () -> Unit,
+    onDropDotCrosshair: (List<List<LatLngPoint>>) -> Unit,
     onDropDotGps: () -> Unit,
     onUndoDot: () -> Unit,
     onRedoDot: () -> Unit,
@@ -281,6 +287,14 @@ fun MainMapScreen(
     var fabExpanded by remember { mutableStateOf(false) }
     var showEditPinMetadataDialog by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val roadFeatureProvider = remember { MapRoadFeatureProvider() }
+
+    LaunchedEffect(toastEvents) {
+        toastEvents.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     LaunchedEffect(
         state.mode,
@@ -444,11 +458,14 @@ fun MainMapScreen(
             renderData = renderData,
             pulseProgress = pulseProgress,
             cameraCommand = state.cameraCommand,
+            roadFeatureProvider = roadFeatureProvider,
             onMapTap = { latLng, screenPt ->
                 if (fabExpanded) {
                     fabExpanded = false
                 } else {
-                    onMapTap(latLng, screenPt)
+                    onMapTap(latLng, screenPt) { a, b ->
+                        roadFeatureProvider.queryRoadsBetween(a, b)
+                    }
                 }
             },
             onCameraCenterChanged = onCameraCenterChanged,
@@ -778,7 +795,13 @@ fun MainMapScreen(
                             onTogglePause = onToggleGpsPause,
                             onDropCrosshair = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onDropDotCrosshair()
+                                val roads = if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
+                                    val pointA = session.vertices.lastOrNull() ?: state.cameraCenter
+                                    roadFeatureProvider.queryRoadsBetween(pointA, state.cameraCenter)
+                                } else {
+                                    emptyList()
+                                }
+                                onDropDotCrosshair(roads)
                             },
                             onDropGps = {
                                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)

@@ -86,6 +86,7 @@ class MainActivity : ComponentActivity() {
             FiberTraceTheme(darkTheme = isDark) {
                 MainMapScreen(
                     state = state,
+                    toastEvents = viewModel.toastEvents,
                     onImportPmtilesUri = viewModel::importPmtilesMap,
                     onSelectOfflineMap = viewModel::selectOfflineMap,
                     onDeleteOfflineMap = viewModel::deleteOfflineMap,

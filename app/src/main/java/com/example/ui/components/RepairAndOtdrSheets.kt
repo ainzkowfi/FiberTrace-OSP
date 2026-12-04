@@ -330,7 +330,7 @@ fun OtdrSetupSheet(
     var distanceInput by remember { mutableStateOf("1250") }
     var unitIsKm by remember { mutableStateOf(false) }
     var slackInput by remember(selectedRoute) {
-        mutableStateOf((selectedRoute?.route?.slackPercent ?: 3.0).toString())
+        mutableStateOf((selectedRoute?.route?.slackPercent ?: 0.0).toString())
     }
     var launchCableInput by remember { mutableStateOf("0") }
 

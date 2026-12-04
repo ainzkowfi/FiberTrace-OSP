@@ -241,7 +241,7 @@ object GeoJsonSyncConverter {
                             name = routeName,
                             coreCount = (props["coreCount"] as? String)?.takeIf { it.isNotBlank() } ?: "24C",
                             colorHex = (props["colorHex"] as? String)?.takeIf { it.isNotBlank() } ?: "#00E5FF",
-                            slackPercent = (props["slackPercent"] as? Number)?.toDouble() ?: 3.0,
+                            slackPercent = (props["slackPercent"] as? Number)?.toDouble() ?: 0.0,
                             totalPhysicalMeters = (props["totalPhysicalMeters"] as? Number)?.toDouble() ?: computedLength,
                             isVisible = (props["isVisible"] as? Boolean) ?: true,
                             updatedAt = (props["updatedAt"] as? Number)?.toLong() ?: exportedAt,

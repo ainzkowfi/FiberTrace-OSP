@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.TouchApp
@@ -41,10 +42,14 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -133,23 +138,43 @@ internal fun TopDrawingInfoCard(session: DrawingSession) {
                 text = when {
                     session.inputMode == DrawingInputMode.GPS_DRIVE && session.gpsPaused -> "PAUSED"
                     session.inputMode == DrawingInputMode.GPS_DRIVE -> "DRIVE"
+                    session.inputMode == DrawingInputMode.AUTO_ROAD -> "AUTO-ROAD"
                     else -> "MANUAL"
                 },
-                containerColor = if (session.inputMode == DrawingInputMode.GPS_DRIVE && !session.gpsPaused) {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer
+                containerColor = when {
+                    session.inputMode == DrawingInputMode.GPS_DRIVE && !session.gpsPaused ->
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    session.inputMode == DrawingInputMode.AUTO_ROAD ->
+                        MaterialTheme.colorScheme.secondaryContainer
+                    else ->
+                        MaterialTheme.colorScheme.primaryContainer
                 },
-                contentColor = if (session.inputMode == DrawingInputMode.GPS_DRIVE && !session.gpsPaused) {
-                    MaterialTheme.colorScheme.onTertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onPrimaryContainer
+                contentColor = when {
+                    session.inputMode == DrawingInputMode.GPS_DRIVE && !session.gpsPaused ->
+                        MaterialTheme.colorScheme.onTertiaryContainer
+                    session.inputMode == DrawingInputMode.AUTO_ROAD ->
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    else ->
+                        MaterialTheme.colorScheme.onPrimaryContainer
                 }
             )
             StatusBadgeChip(
                 text = "${session.vertices.size} dots",
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = MaterialTheme.colorScheme.onSurface
+            )
+        }
+        if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
+            Text(
+                text = if (session.vertices.isEmpty()) {
+                    "Tap Point A on a road or snap crosshair"
+                } else {
+                    "Tap Point B ahead to trace road curves"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
         Row(
@@ -697,6 +722,7 @@ private fun MiscActionButton(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DrawingActionDock(
     session: DrawingSession,
@@ -709,38 +735,102 @@ internal fun DrawingActionDock(
     onCancel: () -> Unit,
     onSave: () -> Unit
 ) {
-    BottomActionDockContainer(testTag = "drawing_bottom_hud") {
+    BottomActionDockContainer(
+        testTag = "drawing_bottom_hud",
+        accentColor = if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
+            MaterialTheme.colorScheme.secondary
+        } else null
+    ) {
+        // Mode Toggle inside Draw Fiber Route HUD: Manual Dots | Auto-Road | GPS Drive
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("drawing_mode_toggle_row")
+        ) {
+            val modeItems = listOf(
+                Triple(DrawingInputMode.MANUAL, "Manual Dots", "hud_mode_manual"),
+                Triple(DrawingInputMode.AUTO_ROAD, "Auto-Road", "hud_mode_auto_road"),
+                Triple(DrawingInputMode.GPS_DRIVE, "GPS Drive", "hud_mode_gps_drive")
+            )
+            modeItems.forEachIndexed { index, (mode, label, tag) ->
+                SegmentedButton(
+                    selected = session.inputMode == mode,
+                    onClick = { onSwitchMode(mode) },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = modeItems.size),
+                    icon = {},
+                    modifier = Modifier.testTag(tag)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
         // 1. PRIMARY ACTION
         val dropInteraction = remember { MutableInteractionSource() }
-        if (session.inputMode == DrawingInputMode.MANUAL) {
-            Button(
-                onClick = onDropCrosshair,
-                shape = CircleShape,
-                interactionSource = dropInteraction,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .tactilePressScale(dropInteraction)
-                    .testTag("drop_dot_crosshair_button")
-            ) {
-                Icon(Icons.Default.AddLocationAlt, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Drop Dot @ Crosshair")
+        when (session.inputMode) {
+            DrawingInputMode.MANUAL -> {
+                Button(
+                    onClick = onDropCrosshair,
+                    shape = CircleShape,
+                    interactionSource = dropInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .tactilePressScale(dropInteraction)
+                        .testTag("drop_dot_crosshair_button")
+                ) {
+                    Icon(Icons.Default.AddLocationAlt, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Drop Dot @ Crosshair")
+                }
             }
-        } else {
-            Button(
-                onClick = onDropGps,
-                shape = CircleShape,
-                interactionSource = dropInteraction,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .tactilePressScale(dropInteraction)
-                    .testTag("force_gps_dot_button")
-            ) {
-                Icon(Icons.Default.GpsFixed, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text("Force Drop GPS Dot")
+            DrawingInputMode.AUTO_ROAD -> {
+                Button(
+                    onClick = onDropCrosshair,
+                    shape = CircleShape,
+                    interactionSource = dropInteraction,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .tactilePressScale(dropInteraction)
+                        .testTag("drop_dot_crosshair_button")
+                ) {
+                    Icon(Icons.Default.Route, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (session.vertices.isEmpty()) "Snap Point A @ Crosshair"
+                        else "Trace Road @ Crosshair"
+                    )
+                }
+            }
+            DrawingInputMode.GPS_DRIVE -> {
+                Button(
+                    onClick = onDropGps,
+                    shape = CircleShape,
+                    interactionSource = dropInteraction,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .tactilePressScale(dropInteraction)
+                        .testTag("force_gps_dot_button")
+                ) {
+                    Icon(Icons.Default.GpsFixed, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Force Drop GPS Dot")
+                }
             }
         }
 
@@ -779,21 +869,7 @@ internal fun DrawingActionDock(
 
         // 3. MISCELLANEOUS UTILITIES
         MiscUtilityStrip {
-            MiscActionButton(
-                icon = Icons.Default.TouchApp,
-                label = "Manual",
-                selected = session.inputMode == DrawingInputMode.MANUAL,
-                onClick = { onSwitchMode(DrawingInputMode.MANUAL) },
-                modifier = Modifier.weight(1f)
-            )
-            MiscActionButton(
-                icon = Icons.Default.DirectionsCar,
-                label = "Drive",
-                selected = session.inputMode == DrawingInputMode.GPS_DRIVE,
-                onClick = { onSwitchMode(DrawingInputMode.GPS_DRIVE) },
-                modifier = Modifier.weight(1f)
-            )
-            if (session.inputMode == DrawingInputMode.MANUAL) {
+            if (session.inputMode != DrawingInputMode.GPS_DRIVE) {
                 MiscActionButton(
                     icon = Icons.Default.GpsFixed,
                     label = "GPS Dot",
@@ -816,7 +892,7 @@ internal fun DrawingActionDock(
                 enabled = session.vertices.isNotEmpty(),
                 onClick = onUndo,
                 testTag = "drawing_undo_button",
-                modifier = Modifier.weight(0.9f)
+                modifier = Modifier.weight(1f)
             )
             MiscActionButton(
                 icon = Icons.AutoMirrored.Filled.Redo,
@@ -824,7 +900,7 @@ internal fun DrawingActionDock(
                 enabled = session.redoStack.isNotEmpty(),
                 onClick = onRedo,
                 testTag = "drawing_redo_button",
-                modifier = Modifier.weight(0.9f)
+                modifier = Modifier.weight(1f)
             )
         }
     }

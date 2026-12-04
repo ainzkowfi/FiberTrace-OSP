@@ -332,6 +332,65 @@ object GeoMath {
         return out
     }
 
+    fun perpendicularDistanceToSegmentMeters(
+        point: LatLngPoint,
+        segStart: LatLngPoint,
+        segEnd: LatLngPoint
+    ): Double {
+        val cosLat = cos(Math.toRadians(point.latitude)).coerceAtLeast(0.01)
+        val metersPerDegLat = (PI / 180.0) * EARTH_RADIUS_METERS
+        val metersPerDegLng = metersPerDegLat * cosLat
+        val ax = (segStart.longitude - point.longitude) * metersPerDegLng
+        val ay = (segStart.latitude - point.latitude) * metersPerDegLat
+        val bx = (segEnd.longitude - point.longitude) * metersPerDegLng
+        val by = (segEnd.latitude - point.latitude) * metersPerDegLat
+        val dx = bx - ax
+        val dy = by - ay
+        val lenSq = dx * dx + dy * dy
+        val t = if (lenSq < 1e-9) 0.0 else ((-ax * dx) + (-ay * dy)) / lenSq
+        val clampedT = t.coerceIn(0.0, 1.0)
+        val projX = ax + clampedT * dx
+        val projY = ay + clampedT * dy
+        return hypot(projX, projY)
+    }
+
+    /**
+     * Iterative Ramer-Douglas-Peucker polyline simplification using geodesic-scaled local meter tolerance.
+     * Preserves endpoints while eliminating intermediate points within [toleranceMeters].
+     */
+    fun ramerDouglasPeucker(
+        points: List<LatLngPoint>,
+        toleranceMeters: Double
+    ): List<LatLngPoint> {
+        if (points.size <= 2 || toleranceMeters <= 0.0) return points
+        val keep = BooleanArray(points.size)
+        keep[0] = true
+        keep[points.lastIndex] = true
+        val stack = ArrayDeque<Pair<Int, Int>>()
+        stack.addLast(0 to points.lastIndex)
+
+        while (stack.isNotEmpty()) {
+            val (start, end) = stack.removeLast()
+            if (end - start <= 1) continue
+            var maxDist = -1.0
+            var maxIdx = -1
+            for (i in (start + 1) until end) {
+                val dist = perpendicularDistanceToSegmentMeters(points[i], points[start], points[end])
+                if (dist > maxDist) {
+                    maxDist = dist
+                    maxIdx = i
+                }
+            }
+            if (maxDist > toleranceMeters && maxIdx > start) {
+                keep[maxIdx] = true
+                stack.addLast(start to maxIdx)
+                stack.addLast(maxIdx to end)
+            }
+        }
+
+        return points.filterIndexed { index, _ -> keep[index] }
+    }
+
     fun formatMeters(meters: Double): String {
         return if (meters >= 1000.0) {
             String.format(java.util.Locale.US, "%,.0f m (%.2f km)", meters, meters / 1000.0)
@@ -342,4 +401,43 @@ object GeoMath {
 
     fun formatCompactMeters(meters: Double): String =
         String.format(java.util.Locale.US, "%,.0f m", meters)
+}
+
+object SmartGpsDriveFilter {
+    const val MIN_MOVEMENT_METERS = 5.0
+    const val RDP_TOLERANCE_METERS = 2.5
+    private const val MAX_RAW_WINDOW = 160
+
+    data class BufferState(
+        val prefixVertices: List<LatLngPoint> = emptyList(),
+        val rawBuffer: List<LatLngPoint> = emptyList(),
+        val lastAcceptedPoint: LatLngPoint? = null
+    ) {
+        val allVertices: List<LatLngPoint>
+            get() = if (rawBuffer.isEmpty()) prefixVertices
+            else prefixVertices + GeoMath.ramerDouglasPeucker(rawBuffer, RDP_TOLERANCE_METERS)
+    }
+
+    fun step(state: BufferState, candidate: LatLngPoint): Pair<BufferState, Boolean> {
+        val last = state.lastAcceptedPoint
+        if (last != null && GeoMath.haversineMeters(last, candidate) < MIN_MOVEMENT_METERS) {
+            return state to false
+        }
+        var nextPrefix = state.prefixVertices
+        var nextBuffer = state.rawBuffer + candidate
+        if (nextBuffer.size > MAX_RAW_WINDOW) {
+            val simplified = GeoMath.ramerDouglasPeucker(nextBuffer, RDP_TOLERANCE_METERS)
+            if (simplified.size >= 3) {
+                nextPrefix = nextPrefix + simplified.dropLast(2)
+                val anchor = simplified[simplified.lastIndex - 1]
+                val anchorIdx = nextBuffer.indexOfLast { it == anchor }.coerceAtLeast(0)
+                nextBuffer = nextBuffer.subList(anchorIdx, nextBuffer.size)
+            }
+        }
+        return BufferState(
+            prefixVertices = nextPrefix,
+            rawBuffer = nextBuffer,
+            lastAcceptedPoint = candidate
+        ) to true
+    }
 }

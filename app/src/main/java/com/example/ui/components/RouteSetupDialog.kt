@@ -109,13 +109,13 @@ fun RouteSetupDialog(
         slackPercent: Double
     ) -> Unit = { _, _, _, _, _ -> }
 ) {
-    val presetCores = listOf("6C", "12C", "24C", "48C", "96C", "Custom")
+    val presetCores = listOf("1C", "2C", "4C", "8C", "16C", "32C", "64C", "128C", "Custom")
     val existing = editingRoute?.route
     val isEditing = existing != null
     val initialPreset = remember(existing?.uuid) {
         val c = existing?.coreCount
         when {
-            c == null -> "24C"
+            c == null -> "1C"
             c in presetCores && c != "Custom" -> c
             else -> "Custom"
         }
@@ -124,14 +124,17 @@ fun RouteSetupDialog(
     var selectedCorePreset by remember(existing?.uuid) { mutableStateOf(initialPreset) }
     var customCoreText by remember(existing?.uuid) {
         mutableStateOf(
-            if (existing != null && initialPreset == "Custom") existing.coreCount else "144C"
+            if (existing != null && initialPreset == "Custom") existing.coreCount else "256C"
         )
     }
     var selectedColorHex by remember(existing?.uuid) {
         mutableStateOf(existing?.colorHex ?: FiberPaletteColors.first().second)
     }
     var loopPercentText by remember(existing?.uuid) {
-        mutableStateOf((existing?.slackPercent ?: 3.0).toString())
+        val initialSlack = existing?.slackPercent ?: 0.0
+        mutableStateOf(
+            if (initialSlack % 1.0 == 0.0) initialSlack.toInt().toString() else initialSlack.toString()
+        )
     }
     var inputMode by remember { mutableStateOf(DrawingInputMode.MANUAL) }
 
@@ -320,25 +323,23 @@ fun RouteSetupDialog(
                                 SegmentedButton(
                                     selected = inputMode == DrawingInputMode.MANUAL,
                                     onClick = { inputMode = DrawingInputMode.MANUAL },
-                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                                    icon = {
-                                        SegmentedButtonDefaults.Icon(active = inputMode == DrawingInputMode.MANUAL) {
-                                            Icon(Icons.Default.TouchApp, contentDescription = null)
-                                        }
-                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
                                     modifier = Modifier.testTag("mode_manual_chip")
                                 ) {
                                     Text("Manual Dots", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 SegmentedButton(
+                                    selected = inputMode == DrawingInputMode.AUTO_ROAD,
+                                    onClick = { inputMode = DrawingInputMode.AUTO_ROAD },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                                    modifier = Modifier.testTag("mode_auto_road_chip")
+                                ) {
+                                    Text("Auto-Road", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                SegmentedButton(
                                     selected = inputMode == DrawingInputMode.GPS_DRIVE,
                                     onClick = { inputMode = DrawingInputMode.GPS_DRIVE },
-                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                                    icon = {
-                                        SegmentedButtonDefaults.Icon(active = inputMode == DrawingInputMode.GPS_DRIVE) {
-                                            Icon(Icons.Default.DirectionsCar, contentDescription = null)
-                                        }
-                                    },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
                                     modifier = Modifier.testTag("mode_gps_drive_chip")
                                 ) {
                                     Text("GPS Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -351,7 +352,7 @@ fun RouteSetupDialog(
                     val resolvedCore = if (selectedCorePreset == "Custom") {
                         customCoreText.trim().ifEmpty { "Custom" }
                     } else selectedCorePreset
-                    val resolvedLoop = loopPercentText.toDoubleOrNull() ?: (existing?.slackPercent ?: 3.0)
+                    val resolvedLoop = loopPercentText.toDoubleOrNull() ?: (existing?.slackPercent ?: 0.0)
 
                     if (existing != null) {
                         FilledTonalButton(

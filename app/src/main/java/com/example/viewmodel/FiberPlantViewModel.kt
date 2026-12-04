@@ -31,6 +31,9 @@ import com.example.geo.CorridorCandidate
 import com.example.geo.CorridorEngine
 import com.example.geo.GeoMath
 import com.example.geo.LatLngPoint
+import com.example.geo.RoadNetworkRouter
+import com.example.geo.RoadRouteResult
+import com.example.geo.SmartGpsDriveFilter
 import com.example.location.GpsTelemetry
 import com.example.location.OfflineLocationTracker
 import com.example.map.LocalPmTilesServer
@@ -50,9 +53,12 @@ import com.example.sync.SyncDecodeResult
 import com.example.update.AppUpdateInfo
 import com.example.update.UpdateChecker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -72,6 +78,7 @@ enum class MapInteractionMode {
 
 enum class DrawingInputMode {
     MANUAL,
+    AUTO_ROAD,
     GPS_DRIVE
 }
 
@@ -91,6 +98,9 @@ data class DrawingSession(
     val gpsPaused: Boolean = false,
     val vertices: List<LatLngPoint> = emptyList(),
     val redoStack: List<LatLngPoint> = emptyList(),
+    val undoBatchSizes: List<Int> = emptyList(),
+    val redoBatchSizes: List<Int> = emptyList(),
+    val gpsFilterState: SmartGpsDriveFilter.BufferState = SmartGpsDriveFilter.BufferState(),
     val lastGpsDropPoint: LatLngPoint? = null,
     val lastGpsDropBearing: Double? = null
 ) {
@@ -260,6 +270,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     private val pmtilesServer = LocalPmTilesServer(application)
     private val qrAssembler = MultiFrameQrAssembler()
     private val soundEffects = SoundEffectsManager()
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
     private var cameraCmdCounter = 1L
     private var feedbackCounter = 1L
@@ -773,10 +785,10 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 inputMode = inputMode
             ),
             statusFeedback = feedback(
-                if (inputMode == DrawingInputMode.MANUAL) {
-                    "Tap map or Drop Dot button to place poles"
-                } else {
-                    "GPS Drive Recording active (10m / 15° auto-dot)"
+                when (inputMode) {
+                    DrawingInputMode.MANUAL -> "Tap map or Drop Dot button to place poles"
+                    DrawingInputMode.AUTO_ROAD -> "Auto-Road: tap Point A, then Point B along road"
+                    DrawingInputMode.GPS_DRIVE -> "GPS Drive active (5m min move • 2.5m RDP filter)"
                 },
                 FeedbackTone.INFO
             )
@@ -786,13 +798,36 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun switchDrawingInputMode(inputMode: DrawingInputMode) {
         val session = transient.value.drawingSession ?: return
         soundEffects.play(SoundCue.TAP_TICK)
+        val committedSession = if (inputMode == DrawingInputMode.GPS_DRIVE) {
+            session.copy(
+                inputMode = inputMode,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(
+                    prefixVertices = session.vertices,
+                    rawBuffer = emptyList(),
+                    lastAcceptedPoint = null
+                )
+            )
+        } else {
+            session.copy(
+                inputMode = inputMode,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(
+                    prefixVertices = session.vertices,
+                    rawBuffer = emptyList(),
+                    lastAcceptedPoint = null
+                )
+            )
+        }
         transient.value = transient.value.copy(
-            drawingSession = session.copy(inputMode = inputMode),
+            drawingSession = committedSession,
             statusFeedback = feedback(
-                if (inputMode == DrawingInputMode.GPS_DRIVE) {
-                    "Switched to GPS Drive Auto-Record"
-                } else {
-                    "Switched to Manual Dot Placement"
+                when (inputMode) {
+                    DrawingInputMode.MANUAL -> "Switched to Manual Dot Placement"
+                    DrawingInputMode.AUTO_ROAD -> if (session.vertices.isEmpty()) {
+                        "Auto-Road: tap Point A, then Point B along road"
+                    } else {
+                        "Auto-Road: tap Point B ahead to follow road"
+                    }
+                    DrawingInputMode.GPS_DRIVE -> "GPS Drive Auto-Record (5m move • 2.5m RDP)"
                 },
                 FeedbackTone.INFO
             )
@@ -807,8 +842,13 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
-    fun dropDotAtCrosshair() {
-        appendDrawingVertex(latestCameraCenter)
+    fun dropDotAtCrosshair(roadPolylines: List<List<LatLngPoint>> = emptyList()) {
+        val session = transient.value.drawingSession ?: return
+        if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
+            handleAutoRoadTarget(latestCameraCenter, roadPolylines)
+        } else {
+            appendDrawingVertex(latestCameraCenter)
+        }
     }
 
     fun dropDotAtGps() {
@@ -823,6 +863,98 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun handleAutoRoadTarget(
+        target: LatLngPoint,
+        roadPolylines: List<List<LatLngPoint>>
+    ) {
+        val session = transient.value.drawingSession ?: return
+        if (session.vertices.isEmpty()) {
+            val snap = RoadNetworkRouter.snapSinglePoint(target, roadPolylines)
+            val chosen = if (snap.isSnapped) snap.point else target
+            soundEffects.play(SoundCue.DROP_DOT)
+            if (!snap.isSnapped) {
+                _toastEvents.tryEmit("No road within 40m — placed Point A off-road")
+            }
+            transient.value = transient.value.copy(
+                drawingSession = session.copy(
+                    vertices = listOf(chosen),
+                    redoStack = emptyList(),
+                    undoBatchSizes = listOf(1),
+                    redoBatchSizes = emptyList(),
+                    gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = listOf(chosen))
+                ),
+                statusFeedback = feedback(
+                    if (snap.isSnapped) "Point A locked on road — tap Point B ahead"
+                    else "Point A placed off-road — tap Point B ahead",
+                    FeedbackTone.INFO
+                ),
+                visualBurst = nextBurst(FeedbackTone.INFO)
+            )
+            return
+        }
+
+        val pointA = session.vertices.last()
+        val expectedRouteUuid = session.routeUuid
+        val expectedCount = session.vertices.size
+
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                RoadNetworkRouter.findShortestPath(
+                    pointA = pointA,
+                    pointB = target,
+                    roadPolylines = roadPolylines
+                )
+            }
+            val latest = transient.value.drawingSession ?: return@launch
+            if (transient.value.mode != MapInteractionMode.DRAWING ||
+                latest.routeUuid != expectedRouteUuid ||
+                latest.vertices.size != expectedCount
+            ) {
+                return@launch
+            }
+
+            when (result) {
+                is RoadRouteResult.RoadPath -> {
+                    val toAppend = result.points
+                        .dropWhile { GeoMath.haversineMeters(it, pointA) < 1.5 }
+                        .ifEmpty { listOf(result.snappedEnd) }
+                    val nextVertices = latest.vertices + toAppend
+                    soundEffects.play(SoundCue.DROP_DOT)
+                    transient.value = transient.value.copy(
+                        drawingSession = latest.copy(
+                            vertices = nextVertices,
+                            redoStack = emptyList(),
+                            undoBatchSizes = latest.undoBatchSizes + toAppend.size,
+                            redoBatchSizes = emptyList(),
+                            gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = nextVertices)
+                        ),
+                        statusFeedback = feedback(
+                            "Road traced +${toAppend.size} dots (${GeoMath.formatCompactMeters(result.pathMeters)})",
+                            FeedbackTone.SUCCESS
+                        ),
+                        visualBurst = nextBurst(FeedbackTone.SUCCESS)
+                    )
+                }
+                is RoadRouteResult.FallbackStraight -> {
+                    val nextVertices = latest.vertices + target
+                    soundEffects.play(SoundCue.DROP_DOT)
+                    _toastEvents.tryEmit(result.reason)
+                    transient.value = transient.value.copy(
+                        drawingSession = latest.copy(
+                            vertices = nextVertices,
+                            redoStack = emptyList(),
+                            undoBatchSizes = latest.undoBatchSizes + 1,
+                            redoBatchSizes = emptyList(),
+                            gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = nextVertices)
+                        ),
+                        statusFeedback = feedback(result.reason, FeedbackTone.WARNING),
+                        visualBurst = nextBurst(FeedbackTone.WARNING)
+                    )
+                }
+            }
+        }
+    }
+
     private fun handleGpsDriveUpdate(gps: GpsTelemetry) {
         val t = transient.value
         if (t.mode != MapInteractionMode.DRAWING) return
@@ -832,46 +964,51 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val lng = gps.longitude ?: return
         val currentPt = LatLngPoint(lat, lng)
 
-        val lastPt = session.lastGpsDropPoint
-        if (lastPt == null) {
-            soundEffects.play(SoundCue.DROP_DOT)
-            transient.value = t.copy(
-                drawingSession = session.copy(
-                    vertices = session.vertices + currentPt,
-                    redoStack = emptyList(),
-                    lastGpsDropPoint = currentPt,
-                    lastGpsDropBearing = gps.effectiveBearing.toDouble()
-                ),
-                visualBurst = nextBurst(FeedbackTone.INFO)
+        val currentFilter = if (session.gpsFilterState.prefixVertices.isEmpty() &&
+            session.gpsFilterState.rawBuffer.isEmpty() &&
+            session.vertices.isNotEmpty()
+        ) {
+            SmartGpsDriveFilter.BufferState(
+                prefixVertices = session.vertices,
+                lastAcceptedPoint = session.lastGpsDropPoint
             )
-            return
+        } else {
+            session.gpsFilterState
         }
 
-        val dist = GeoMath.haversineMeters(lastPt, currentPt)
-        val newBearing = GeoMath.bearingDegrees(lastPt, currentPt)
-        val bearingDelta = session.lastGpsDropBearing?.let { GeoMath.angleDiffDegrees(it, newBearing) } ?: 0.0
+        val (nextFilter, accepted) = SmartGpsDriveFilter.step(currentFilter, currentPt)
+        if (!accepted) return
 
-        if (dist >= 10.0 || (dist >= 3.0 && bearingDelta > 15.0)) {
-            soundEffects.play(SoundCue.DROP_DOT)
-            transient.value = t.copy(
-                drawingSession = session.copy(
-                    vertices = session.vertices + currentPt,
-                    redoStack = emptyList(),
-                    lastGpsDropPoint = currentPt,
-                    lastGpsDropBearing = newBearing
-                ),
-                visualBurst = nextBurst(FeedbackTone.INFO)
-            )
-        }
+        val nextVertices = nextFilter.allVertices
+        val newBearing = session.lastGpsDropPoint?.let { GeoMath.bearingDegrees(it, currentPt) }
+            ?: gps.effectiveBearing.toDouble()
+        soundEffects.play(SoundCue.DROP_DOT)
+        transient.value = t.copy(
+            drawingSession = session.copy(
+                vertices = nextVertices,
+                redoStack = emptyList(),
+                undoBatchSizes = List(nextVertices.size) { 1 },
+                redoBatchSizes = emptyList(),
+                gpsFilterState = nextFilter,
+                lastGpsDropPoint = currentPt,
+                lastGpsDropBearing = newBearing
+            ),
+            visualBurst = nextBurst(FeedbackTone.INFO)
+        )
     }
 
     private fun appendDrawingVertex(pt: LatLngPoint) {
         val session = transient.value.drawingSession ?: return
+        val nextVertices = session.vertices + pt
         soundEffects.play(SoundCue.DROP_DOT)
         transient.value = transient.value.copy(
             drawingSession = session.copy(
-                vertices = session.vertices + pt,
-                redoStack = emptyList()
+                vertices = nextVertices,
+                redoStack = emptyList(),
+                undoBatchSizes = session.undoBatchSizes + 1,
+                redoBatchSizes = emptyList(),
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = nextVertices),
+                lastGpsDropPoint = if (session.inputMode == DrawingInputMode.GPS_DRIVE) pt else session.lastGpsDropPoint
             ),
             visualBurst = nextBurst(FeedbackTone.INFO)
         )
@@ -881,11 +1018,17 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val session = transient.value.drawingSession ?: return
         if (session.vertices.isEmpty()) return
         soundEffects.play(SoundCue.UNDO_STEP)
-        val removed = session.vertices.last()
+        val batchSize = (session.undoBatchSizes.lastOrNull() ?: 1).coerceIn(1, session.vertices.size)
+        val removedBatch = session.vertices.takeLast(batchSize)
+        val remaining = session.vertices.dropLast(batchSize)
         transient.value = transient.value.copy(
             drawingSession = session.copy(
-                vertices = session.vertices.dropLast(1),
-                redoStack = session.redoStack + removed
+                vertices = remaining,
+                redoStack = session.redoStack + removedBatch,
+                undoBatchSizes = session.undoBatchSizes.dropLast(1),
+                redoBatchSizes = session.redoBatchSizes + batchSize,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = remaining),
+                lastGpsDropPoint = remaining.lastOrNull()
             )
         )
     }
@@ -894,11 +1037,17 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val session = transient.value.drawingSession ?: return
         if (session.redoStack.isEmpty()) return
         soundEffects.play(SoundCue.DROP_DOT)
-        val restored = session.redoStack.last()
+        val batchSize = (session.redoBatchSizes.lastOrNull() ?: 1).coerceIn(1, session.redoStack.size)
+        val restoredBatch = session.redoStack.takeLast(batchSize)
+        val nextVertices = session.vertices + restoredBatch
         transient.value = transient.value.copy(
             drawingSession = session.copy(
-                vertices = session.vertices + restored,
-                redoStack = session.redoStack.dropLast(1)
+                vertices = nextVertices,
+                redoStack = session.redoStack.dropLast(batchSize),
+                undoBatchSizes = session.undoBatchSizes + batchSize,
+                redoBatchSizes = session.redoBatchSizes.dropLast(1),
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = nextVertices),
+                lastGpsDropPoint = nextVertices.lastOrNull()
             ),
             visualBurst = nextBurst(FeedbackTone.INFO)
         )
@@ -962,11 +1111,15 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     // --- Map Tap Handling ---
 
-    fun onMapTap(tap: LatLngPoint, screenPoint: PointF) {
+    fun onMapTap(
+        tap: LatLngPoint,
+        screenPoint: PointF,
+        roadPolylinesProvider: ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)? = null
+    ) {
         val state = uiState.value
         when (state.mode) {
             MapInteractionMode.IDLE -> handleIdleMapTap(tap, screenPoint, state)
-            MapInteractionMode.DRAWING -> handleDrawingMapTap(tap)
+            MapInteractionMode.DRAWING -> handleDrawingMapTap(tap, roadPolylinesProvider)
             MapInteractionMode.EDIT_ROUTE -> handleEditRouteTap(tap)
             MapInteractionMode.EDIT_PIN -> handleEditPinTap(tap)
             MapInteractionMode.REPAIR_PICK -> handleRepairPickTap(tap)
@@ -1078,9 +1231,12 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
      * Only the most recently placed dot (orderIndex == lastIndex) responds to a map tap as Undo.
      * Tapping any earlier dot (0 to N-2) is strictly ignored during drawing.
      */
-    private fun handleDrawingMapTap(tap: LatLngPoint) {
+    private fun handleDrawingMapTap(
+        tap: LatLngPoint,
+        roadPolylinesProvider: ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)? = null
+    ) {
         val session = transient.value.drawingSession ?: return
-        if (session.inputMode != DrawingInputMode.MANUAL) return
+        if (session.inputMode == DrawingInputMode.GPS_DRIVE) return
 
         val hitRadius = zoomTapToleranceMeters(latestCameraZoom, tap.latitude, dpRadius = 16.0)
         val verts = session.vertices
@@ -1103,7 +1259,14 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 return
             }
         }
-        appendDrawingVertex(tap)
+
+        if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
+            val pointA = verts.lastOrNull() ?: tap
+            val roads = roadPolylinesProvider?.invoke(pointA, tap).orEmpty()
+            handleAutoRoadTarget(tap, roads)
+        } else {
+            appendDrawingVertex(tap)
+        }
     }
 
     // --- Selection & Visibility ---
