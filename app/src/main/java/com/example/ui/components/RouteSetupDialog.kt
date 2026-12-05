@@ -11,7 +11,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,13 +69,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.db.AssetPinEntity
 import com.example.data.db.AssetType
+import com.example.media.PhotoAttachmentCodec
 import com.example.data.db.FiberRouteWithDetails
 import com.example.geo.GeoMath
 import com.example.ui.theme.FiberPaletteColors
@@ -131,7 +136,7 @@ fun RouteSetupDialog(
         mutableStateOf(existing?.colorHex ?: FiberPaletteColors.first().second)
     }
     var loopPercentText by remember(existing?.uuid) {
-        val initialSlack = existing?.slackPercent ?: 0.0
+        val initialSlack = existing?.slackPercent ?: 3.0
         mutableStateOf(
             if (initialSlack % 1.0 == 0.0) initialSlack.toInt().toString() else initialSlack.toString()
         )
@@ -145,7 +150,7 @@ fun RouteSetupDialog(
         SmoothDialogEntrance(
             modifier = Modifier
                 .safeDrawingPadding()
-                .padding(16.dp)
+                .padding(horizontal = 12.dp, vertical = 16.dp)
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
         ) {
@@ -157,13 +162,15 @@ fun RouteSetupDialog(
                     .fillMaxWidth()
                     .testTag("route_setup_dialog")
             ) {
-                Column(
-                    modifier = Modifier
-                        .padding(24.dp)
-                        .imePadding()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
+                BoxWithConstraints {
+                    val compactWidth = maxWidth < 360.dp
+                    Column(
+                        modifier = Modifier
+                            .padding(if (compactWidth) 16.dp else 24.dp)
+                            .imePadding()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -320,29 +327,30 @@ fun RouteSetupDialog(
                             SingleChoiceSegmentedButtonRow(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                SegmentedButton(
-                                    selected = inputMode == DrawingInputMode.MANUAL,
-                                    onClick = { inputMode = DrawingInputMode.MANUAL },
-                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                                    modifier = Modifier.testTag("mode_manual_chip")
-                                ) {
-                                    Text("Manual Dots", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                SegmentedButton(
-                                    selected = inputMode == DrawingInputMode.AUTO_ROAD,
-                                    onClick = { inputMode = DrawingInputMode.AUTO_ROAD },
-                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-                                    modifier = Modifier.testTag("mode_auto_road_chip")
-                                ) {
-                                    Text("Auto-Road", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                SegmentedButton(
-                                    selected = inputMode == DrawingInputMode.GPS_DRIVE,
-                                    onClick = { inputMode = DrawingInputMode.GPS_DRIVE },
-                                    shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                                    modifier = Modifier.testTag("mode_gps_drive_chip")
-                                ) {
-                                    Text("GPS Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val modeChoices = listOf(
+                                    Triple(DrawingInputMode.MANUAL, if (compactWidth) "Manual" else "Manual Dots", "mode_manual_chip"),
+                                    Triple(DrawingInputMode.AUTO_ROAD, "Auto-Road", "mode_auto_road_chip"),
+                                    Triple(DrawingInputMode.GPS_DRIVE, if (compactWidth) "Drive" else "GPS Drive", "mode_gps_drive_chip")
+                                )
+                                modeChoices.forEachIndexed { index, (mode, label, tag) ->
+                                    SegmentedButton(
+                                        selected = inputMode == mode,
+                                        onClick = { inputMode = mode },
+                                        shape = SegmentedButtonDefaults.itemShape(index = index, count = modeChoices.size),
+                                        icon = {},
+                                        modifier = Modifier.testTag(tag)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = if (compactWidth) 11.sp else 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -352,7 +360,8 @@ fun RouteSetupDialog(
                     val resolvedCore = if (selectedCorePreset == "Custom") {
                         customCoreText.trim().ifEmpty { "Custom" }
                     } else selectedCorePreset
-                    val resolvedLoop = loopPercentText.toDoubleOrNull() ?: (existing?.slackPercent ?: 0.0)
+                    val resolvedLoop = loopPercentText.toDoubleOrNull() ?: (existing?.slackPercent ?: 3.0)
+                    val compactBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
 
                     if (existing != null) {
                         FilledTonalButton(
@@ -366,28 +375,30 @@ fun RouteSetupDialog(
                                 )
                             },
                             shape = CircleShape,
+                            contentPadding = compactBtnPadding,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("edit_route_dots_from_form_button")
                         ) {
                             Icon(Icons.Default.EditLocationAlt, contentDescription = null)
                             Spacer(Modifier.width(8.dp))
-                            Text("Edit Dots on Map")
+                            Text("Edit Dots on Map", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
                                 shape = CircleShape,
+                                contentPadding = compactBtnPadding,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("cancel_route_setup_button")
                             ) {
-                                Text("Cancel")
+                                Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Button(
                                 onClick = {
@@ -400,42 +411,46 @@ fun RouteSetupDialog(
                                     )
                                 },
                                 shape = CircleShape,
+                                contentPadding = compactBtnPadding,
                                 modifier = Modifier
                                     .weight(1.3f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("save_route_details_button")
                             ) {
-                                Text("Save")
+                                Text("Save", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     } else {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             OutlinedButton(
                                 onClick = onDismiss,
                                 shape = CircleShape,
+                                contentPadding = compactBtnPadding,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("cancel_route_setup_button")
                             ) {
-                                Text("Cancel")
+                                Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             Button(
                                 onClick = {
                                     onStartDrawing(routeName, resolvedCore, selectedColorHex, resolvedLoop, inputMode)
                                 },
                                 shape = CircleShape,
+                                contentPadding = compactBtnPadding,
                                 modifier = Modifier
                                     .weight(1.3f)
-                                    .height(48.dp)
+                                    .heightIn(min = 48.dp)
                                     .testTag("start_drawing_button")
                             ) {
-                                Text("Start Mapping")
+                                Text("Start Mapping", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
+                    }
                     }
                 }
             }
@@ -447,12 +462,13 @@ fun RouteSetupDialog(
 fun AssetPinDialog(
     pending: PendingPinPlacement,
     onDismiss: () -> Unit,
-    onSave: (AssetType, String, String, Double) -> Unit
+    onSave: (AssetType, String, String, Double, List<String>) -> Unit
 ) {
     var selectedType by remember(pending) { mutableStateOf(pending.initialAssetType) }
     var label by remember(pending) { mutableStateOf("") }
     var notes by remember(pending) { mutableStateOf("") }
     var loopMetersText by remember(pending) { mutableStateOf("20") }
+    var photoIds by remember(pending) { mutableStateOf<List<String>>(emptyList()) }
     val loopPresets = listOf("10", "15", "20", "30", "50", "100")
 
     Dialog(
@@ -617,6 +633,11 @@ fun AssetPinDialog(
                             .testTag("pin_notes_input")
                     )
 
+                    FieldPhotoPickerSection(
+                        photoIds = photoIds,
+                        onPhotoIdsChanged = { photoIds = it }
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -636,7 +657,7 @@ fun AssetPinDialog(
                                 val loopM = if (selectedType == AssetType.SLACK_COIL) {
                                     (loopMetersText.toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
                                 } else 0.0
-                                onSave(selectedType, label, notes, loopM)
+                                onSave(selectedType, label, notes, loopM, photoIds)
                             },
                             shape = CircleShape,
                             modifier = Modifier
@@ -828,11 +849,12 @@ fun DeleteConfirmDialog(
 fun EditPinMetadataDialog(
     pin: AssetPinEntity,
     onDismiss: () -> Unit,
-    onSave: (String, String, Double) -> Unit
+    onSave: (String, String, Double, List<String>) -> Unit
 ) {
     val isLoopPin = pin.assetType == AssetType.SLACK_COIL.name
     var label by remember(pin.uuid) { mutableStateOf(pin.label) }
     var notes by remember(pin.uuid) { mutableStateOf(pin.notes) }
+    var photoIds by remember(pin.uuid) { mutableStateOf(PhotoAttachmentCodec.decode(pin.photoPaths)) }
     var loopMetersText by remember(pin.uuid) {
         mutableStateOf(
             if (pin.loopMeters > 0.0) {
@@ -917,6 +939,10 @@ fun EditPinMetadataDialog(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    FieldPhotoPickerSection(
+                        photoIds = photoIds,
+                        onPhotoIdsChanged = { photoIds = it }
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -931,7 +957,7 @@ fun EditPinMetadataDialog(
                         Button(
                             onClick = {
                                 val loopM = if (isLoopPin) (loopMetersText.toDoubleOrNull() ?: pin.loopMeters).coerceAtLeast(0.0) else 0.0
-                                onSave(label, notes, loopM)
+                                onSave(label, notes, loopM, photoIds)
                             },
                             shape = CircleShape,
                             modifier = Modifier

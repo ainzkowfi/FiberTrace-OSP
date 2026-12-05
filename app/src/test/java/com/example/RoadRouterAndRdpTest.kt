@@ -156,4 +156,21 @@ class RoadRouterAndRdpTest {
         assertTrue("Expected >= 3 vertices after 25m turn, got ${sAfter.allVertices.size}", sAfter.allVertices.size >= 3)
         assertTrue(sAfter.allVertices.any { GeoMath.haversineMeters(it, bendCorner) < 1.0 })
     }
+
+    @Test
+    fun `road measure session defaults to 3 percent sag and computes total fiber and pole estimates`() {
+        val measure = com.example.viewmodel.RoadMeasureSession(
+            vertices = listOf(
+                LatLngPoint(8.50000, 125.90000),
+                LatLngPoint(8.50000, 125.90100)
+            ),
+            loopReserveMeters = 20.0
+        )
+        assertEquals(3.0, measure.slackPercent, 0.0001)
+        assertTrue(measure.roadMeters > 100.0)
+        assertEquals(measure.roadMeters * 1.03, measure.fiberWithSagMeters, 0.001)
+        assertEquals(measure.fiberWithSagMeters + 20.0, measure.totalFiberNeededMeters, 0.001)
+        assertEquals(measure.estimatedSpans + 1, measure.estimatedPoles)
+        assertTrue(measure.estimatedSpans >= 3)
+    }
 }

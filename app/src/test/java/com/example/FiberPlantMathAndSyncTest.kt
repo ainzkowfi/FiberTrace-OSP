@@ -13,6 +13,7 @@ import com.example.geo.GeoMath
 import com.example.geo.LatLngPoint
 import com.example.location.GpsStabilizer
 import com.example.location.RawLocationSample
+import com.example.media.PhotoAttachmentCodec
 import com.example.sync.GeoJsonSyncConverter
 import com.example.sync.MultiFrameQrAssembler
 import com.example.sync.QrSyncEngine
@@ -504,5 +505,49 @@ class FiberPlantMathAndSyncTest {
         """.trimIndent()
         val futureRes = GeoJsonSyncConverter.decodeGeoJsonOrWisp(futureGeoJson)
         assertTrue(futureRes is SyncDecodeResult.UnsupportedSchema)
+    }
+
+    @Test
+    fun photoAttachmentCodecSanitizesNamesAndRoundTripsSync() {
+        val raw = "osp_1.jpg|../secret.jpg|osp_2.jpg|bad/path.png|osp_1.jpg| "
+        val decoded = PhotoAttachmentCodec.decode(raw)
+        assertEquals(listOf("osp_1.jpg", "osp_2.jpg"), decoded)
+
+        val appended = PhotoAttachmentCodec.append(PhotoAttachmentCodec.encode(decoded), listOf("osp_3.jpg", "evil..jpg"))
+        assertEquals("osp_1.jpg|osp_2.jpg|osp_3.jpg", appended)
+
+        val removed = PhotoAttachmentCodec.remove(appended, "osp_2.jpg")
+        assertEquals("osp_1.jpg|osp_3.jpg", removed)
+
+        val pin = AssetPinEntity(
+            uuid = "pin-photo-1",
+            routeUuid = null,
+            assetType = AssetType.NAP.name,
+            label = "NAP-12",
+            chainageMeters = 0.0,
+            latitude = 8.501,
+            longitude = 125.971,
+            notes = "Clear pole shot",
+            isVisible = true,
+            updatedAt = 7000L,
+            updatedBy = "TechA",
+            photoPaths = removed
+        )
+        val bundle = SyncBundle(
+            exportedAt = 7100L,
+            exportedBy = "TechA",
+            scopeLabel = "Pin Photos",
+            routes = emptyList(),
+            vertices = emptyList(),
+            pins = listOf(pin),
+            repairs = emptyList()
+        )
+        val geoJson = GeoJsonSyncConverter.exportToGeoJson(bundle)
+        val decodedGeo = GeoJsonSyncConverter.decodeGeoJsonOrWisp(geoJson) as SyncDecodeResult.Success
+        assertEquals("osp_1.jpg|osp_3.jpg", decodedGeo.bundle.pins.first().photoPaths)
+
+        val wispJson = QrSyncEngine.toJson(bundle)
+        val decodedWisp = GeoJsonSyncConverter.decodeGeoJsonOrWisp(wispJson) as SyncDecodeResult.Success
+        assertEquals("osp_1.jpg|osp_3.jpg", decodedWisp.bundle.pins.first().photoPaths)
     }
 }

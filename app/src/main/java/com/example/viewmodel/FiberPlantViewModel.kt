@@ -40,6 +40,8 @@ import com.example.map.LocalPmTilesServer
 import com.example.map.MapCameraCommand
 import com.example.map.MapViewportBounds
 import com.example.map.PmTilesMetadata
+import com.example.media.OfflinePhotoStorage
+import com.example.media.PhotoAttachmentCodec
 import com.example.sync.ConflictDetector
 import com.example.sync.ConflictResolutionChoice
 import com.example.sync.GeoJsonSyncConverter
@@ -70,6 +72,7 @@ import kotlin.math.abs
 enum class MapInteractionMode {
     IDLE,
     DRAWING,
+    ROAD_MEASURE,
     EDIT_ROUTE,
     EDIT_PIN,
     REPAIR_PICK,
@@ -106,6 +109,28 @@ data class DrawingSession(
 ) {
     val physicalMeters: Double get() = GeoMath.polylineLengthMeters(vertices)
     val opticalMeters: Double get() = GeoMath.physicalToOpticalMeters(physicalMeters, slackPercent)
+}
+
+data class RoadMeasureSession(
+    val sessionUuid: String = UUID.randomUUID().toString(),
+    val vertices: List<LatLngPoint> = emptyList(),
+    val pinnedAnchors: List<LatLngPoint> = emptyList(),
+    val redoStack: List<LatLngPoint> = emptyList(),
+    val redoAnchors: List<LatLngPoint> = emptyList(),
+    val undoBatchSizes: List<Int> = emptyList(),
+    val redoBatchSizes: List<Int> = emptyList(),
+    val slackPercent: Double = 3.0,
+    val loopReserveMeters: Double = 0.0,
+    val poleSpacingMeters: Double = 50.0
+) {
+    val roadMeters: Double get() = GeoMath.polylineLengthMeters(vertices)
+    val fiberWithSagMeters: Double get() = GeoMath.physicalToOpticalMeters(roadMeters, slackPercent)
+    val sagExtraMeters: Double get() = (fiberWithSagMeters - roadMeters).coerceAtLeast(0.0)
+    val totalFiberNeededMeters: Double get() = fiberWithSagMeters + loopReserveMeters
+    val estimatedSpans: Int
+        get() = if (roadMeters <= 0.5) 0 else kotlin.math.ceil(roadMeters / poleSpacingMeters).toInt()
+    val estimatedPoles: Int
+        get() = if (estimatedSpans == 0) 0 else estimatedSpans + 1
 }
 
 data class RouteEditSession(
@@ -232,6 +257,7 @@ data class MainUiState(
     val selectedRepair: RepairLogEntity? = null,
     val anchorBubble: AnchorBubbleState? = null,
     val drawingSession: DrawingSession? = null,
+    val roadMeasureSession: RoadMeasureSession? = null,
     val routeEditSession: RouteEditSession? = null,
     val pinEditSession: PinEditSession? = null,
     val repairPickSession: RepairPickSession? = null,
@@ -305,6 +331,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val selectedRepair: RepairLogEntity? = null,
         val anchorBubble: AnchorBubbleState? = null,
         val drawingSession: DrawingSession? = null,
+        val roadMeasureSession: RoadMeasureSession? = null,
+        val pendingMeasureVerticesForNewRoute: List<LatLngPoint>? = null,
         val routeEditSession: RouteEditSession? = null,
         val pinEditSession: PinEditSession? = null,
         val repairPickSession: RepairPickSession? = null,
@@ -363,6 +391,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             selectedRepair = t.selectedRepair,
             anchorBubble = t.anchorBubble,
             drawingSession = t.drawingSession,
+            roadMeasureSession = t.roadMeasureSession,
             routeEditSession = t.routeEditSession,
             pinEditSession = t.pinEditSession,
             repairPickSession = t.repairPickSession,
@@ -659,6 +688,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         transient.value = transient.value.copy(
             showRouteSetupDialog = true,
             editingRouteForDialog = null,
+            pendingMeasureVerticesForNewRoute = null,
             anchorBubble = null
         )
     }
@@ -668,6 +698,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         transient.value = transient.value.copy(
             showRouteSetupDialog = true,
             editingRouteForDialog = details,
+            pendingMeasureVerticesForNewRoute = null,
             showPlantManagerSheet = false,
             anchorBubble = null
         )
@@ -676,7 +707,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun dismissRouteSetupDialog() {
         transient.value = transient.value.copy(
             showRouteSetupDialog = false,
-            editingRouteForDialog = null
+            editingRouteForDialog = null,
+            pendingMeasureVerticesForNewRoute = null
         )
     }
 
@@ -769,6 +801,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         inputMode: DrawingInputMode
     ) {
         val cleanName = name.trim().ifEmpty { "Trunk-${(100..999).random()}" }
+        val prefillVertices = transient.value.pendingMeasureVerticesForNewRoute.orEmpty()
         soundEffects.play(SoundCue.TAP_TICK)
         transient.value = transient.value.copy(
             mode = MapInteractionMode.DRAWING,
@@ -777,18 +810,27 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             selectedPin = null,
             selectedRepair = null,
             anchorBubble = null,
+            roadMeasureSession = null,
+            pendingMeasureVerticesForNewRoute = null,
             drawingSession = DrawingSession(
                 name = cleanName,
                 coreCount = coreCount,
                 colorHex = colorHex,
                 slackPercent = slackPercent.coerceIn(0.0, 25.0),
-                inputMode = inputMode
+                inputMode = if (prefillVertices.isNotEmpty()) DrawingInputMode.AUTO_ROAD else inputMode,
+                vertices = prefillVertices,
+                undoBatchSizes = if (prefillVertices.isNotEmpty()) listOf(prefillVertices.size) else emptyList(),
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = prefillVertices)
             ),
             statusFeedback = feedback(
-                when (inputMode) {
-                    DrawingInputMode.MANUAL -> "Tap map or Drop Dot button to place poles"
-                    DrawingInputMode.AUTO_ROAD -> "Auto-Road: tap Point A, then Point B along road"
-                    DrawingInputMode.GPS_DRIVE -> "GPS Drive active (5m min move • 2.5m RDP filter)"
+                if (prefillVertices.isNotEmpty()) {
+                    "Loaded ${prefillVertices.size} measured road dots into $cleanName"
+                } else {
+                    when (inputMode) {
+                        DrawingInputMode.MANUAL -> "Tap map or Drop Dot button to place poles"
+                        DrawingInputMode.AUTO_ROAD -> "Auto-Road: tap Point A, then Point B along road"
+                        DrawingInputMode.GPS_DRIVE -> "GPS Drive active (5m min move • 2.5m RDP filter)"
+                    }
                 },
                 FeedbackTone.INFO
             )
@@ -1109,6 +1151,246 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
+    // --- Separate Auto-Road Distance Pin & Resource Calculator ---
+
+    fun startRoadMeasureMode() {
+        soundEffects.play(SoundCue.TAP_TICK)
+        transient.value = transient.value.copy(
+            mode = MapInteractionMode.ROAD_MEASURE,
+            selectedRouteUuid = null,
+            selectedPin = null,
+            selectedRepair = null,
+            anchorBubble = null,
+            drawingSession = null,
+            pendingMeasureVerticesForNewRoute = null,
+            roadMeasureSession = RoadMeasureSession(slackPercent = 3.0),
+            statusFeedback = feedback("Road Measure: tap Pin A, then Pin B along road", FeedbackTone.INFO)
+        )
+    }
+
+    fun exitRoadMeasureMode() {
+        soundEffects.play(SoundCue.UNDO_STEP)
+        transient.value = transient.value.copy(
+            mode = MapInteractionMode.IDLE,
+            roadMeasureSession = null
+        )
+    }
+
+    fun dropRoadMeasurePinAtCrosshair(roadPolylines: List<List<LatLngPoint>> = emptyList()) {
+        if (transient.value.mode != MapInteractionMode.ROAD_MEASURE) return
+        handleRoadMeasureTarget(latestCameraCenter, roadPolylines)
+    }
+
+    fun handleRoadMeasureTarget(
+        target: LatLngPoint,
+        roadPolylines: List<List<LatLngPoint>>
+    ) {
+        val session = transient.value.roadMeasureSession ?: return
+        if (session.vertices.isEmpty()) {
+            val snap = RoadNetworkRouter.snapSinglePoint(target, roadPolylines)
+            val chosen = if (snap.isSnapped) snap.point else target
+            soundEffects.play(SoundCue.DROP_DOT)
+            if (!snap.isSnapped) {
+                _toastEvents.tryEmit("No road within 40m — placed Pin A off-road")
+            }
+            transient.value = transient.value.copy(
+                roadMeasureSession = session.copy(
+                    vertices = listOf(chosen),
+                    pinnedAnchors = listOf(chosen),
+                    redoStack = emptyList(),
+                    redoAnchors = emptyList(),
+                    undoBatchSizes = listOf(1),
+                    redoBatchSizes = emptyList()
+                ),
+                statusFeedback = feedback(
+                    if (snap.isSnapped) "Pin A locked — tap Pin B ahead to calculate fiber"
+                    else "Pin A placed off-road — tap Pin B ahead",
+                    FeedbackTone.INFO
+                ),
+                visualBurst = nextBurst(FeedbackTone.INFO)
+            )
+            return
+        }
+
+        val pointA = session.vertices.last()
+        val expectedUuid = session.sessionUuid
+        val expectedCount = session.vertices.size
+
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                RoadNetworkRouter.findShortestPath(
+                    pointA = pointA,
+                    pointB = target,
+                    roadPolylines = roadPolylines
+                )
+            }
+            val latest = transient.value.roadMeasureSession ?: return@launch
+            if (transient.value.mode != MapInteractionMode.ROAD_MEASURE ||
+                latest.sessionUuid != expectedUuid ||
+                latest.vertices.size != expectedCount
+            ) {
+                return@launch
+            }
+
+            when (result) {
+                is RoadRouteResult.RoadPath -> {
+                    val toAppend = result.points
+                        .dropWhile { GeoMath.haversineMeters(it, pointA) < 1.5 }
+                        .ifEmpty { listOf(result.snappedEnd) }
+                    val updated = latest.copy(
+                        vertices = latest.vertices + toAppend,
+                        pinnedAnchors = latest.pinnedAnchors + toAppend.last(),
+                        redoStack = emptyList(),
+                        redoAnchors = emptyList(),
+                        undoBatchSizes = latest.undoBatchSizes + toAppend.size,
+                        redoBatchSizes = emptyList()
+                    )
+                    soundEffects.play(SoundCue.DROP_DOT)
+                    transient.value = transient.value.copy(
+                        roadMeasureSession = updated,
+                        statusFeedback = feedback(
+                            "Need ${GeoMath.formatCompactMeters(updated.totalFiberNeededMeters)} fiber (+${updated.slackPercent.toInt()}% sag)",
+                            FeedbackTone.SUCCESS
+                        ),
+                        visualBurst = nextBurst(FeedbackTone.SUCCESS)
+                    )
+                }
+                is RoadRouteResult.FallbackStraight -> {
+                    val updated = latest.copy(
+                        vertices = latest.vertices + target,
+                        pinnedAnchors = latest.pinnedAnchors + target,
+                        redoStack = emptyList(),
+                        redoAnchors = emptyList(),
+                        undoBatchSizes = latest.undoBatchSizes + 1,
+                        redoBatchSizes = emptyList()
+                    )
+                    soundEffects.play(SoundCue.DROP_DOT)
+                    _toastEvents.tryEmit(result.reason)
+                    transient.value = transient.value.copy(
+                        roadMeasureSession = updated,
+                        statusFeedback = feedback(result.reason, FeedbackTone.WARNING),
+                        visualBurst = nextBurst(FeedbackTone.WARNING)
+                    )
+                }
+            }
+        }
+    }
+
+    fun undoRoadMeasurePin() {
+        val session = transient.value.roadMeasureSession ?: return
+        if (session.vertices.isEmpty()) return
+        soundEffects.play(SoundCue.UNDO_STEP)
+        val batchSize = (session.undoBatchSizes.lastOrNull() ?: 1).coerceIn(1, session.vertices.size)
+        val removedVerts = session.vertices.takeLast(batchSize)
+        val removedAnchor = session.pinnedAnchors.lastOrNull()
+        transient.value = transient.value.copy(
+            roadMeasureSession = session.copy(
+                vertices = session.vertices.dropLast(batchSize),
+                pinnedAnchors = if (session.pinnedAnchors.isNotEmpty()) session.pinnedAnchors.dropLast(1) else emptyList(),
+                redoStack = session.redoStack + removedVerts,
+                redoAnchors = if (removedAnchor != null) session.redoAnchors + removedAnchor else session.redoAnchors,
+                undoBatchSizes = session.undoBatchSizes.dropLast(1),
+                redoBatchSizes = session.redoBatchSizes + batchSize
+            )
+        )
+    }
+
+    fun redoRoadMeasurePin() {
+        val session = transient.value.roadMeasureSession ?: return
+        if (session.redoStack.isEmpty()) return
+        soundEffects.play(SoundCue.DROP_DOT)
+        val batchSize = (session.redoBatchSizes.lastOrNull() ?: 1).coerceIn(1, session.redoStack.size)
+        val restoredVerts = session.redoStack.takeLast(batchSize)
+        val restoredAnchor = session.redoAnchors.lastOrNull() ?: restoredVerts.last()
+        transient.value = transient.value.copy(
+            roadMeasureSession = session.copy(
+                vertices = session.vertices + restoredVerts,
+                pinnedAnchors = session.pinnedAnchors + restoredAnchor,
+                redoStack = session.redoStack.dropLast(batchSize),
+                redoAnchors = if (session.redoAnchors.isNotEmpty()) session.redoAnchors.dropLast(1) else emptyList(),
+                undoBatchSizes = session.undoBatchSizes + batchSize,
+                redoBatchSizes = session.redoBatchSizes.dropLast(1)
+            ),
+            visualBurst = nextBurst(FeedbackTone.INFO)
+        )
+    }
+
+    fun clearRoadMeasurePins() {
+        val session = transient.value.roadMeasureSession ?: return
+        soundEffects.play(SoundCue.UNDO_STEP)
+        transient.value = transient.value.copy(
+            roadMeasureSession = session.copy(
+                vertices = emptyList(),
+                pinnedAnchors = emptyList(),
+                redoStack = emptyList(),
+                redoAnchors = emptyList(),
+                undoBatchSizes = emptyList(),
+                redoBatchSizes = emptyList()
+            ),
+            statusFeedback = feedback("Cleared road measurement", FeedbackTone.INFO)
+        )
+    }
+
+    fun cycleRoadMeasureSlack() {
+        val session = transient.value.roadMeasureSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
+        val nextSlack = when {
+            session.slackPercent < 2.0 -> 3.0
+            session.slackPercent < 4.5 -> 5.0
+            else -> 0.0
+        }
+        transient.value = transient.value.copy(
+            roadMeasureSession = session.copy(slackPercent = nextSlack)
+        )
+    }
+
+    fun cycleRoadMeasureLoopReserve() {
+        val session = transient.value.roadMeasureSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
+        val nextReserve = when {
+            session.loopReserveMeters < 10.0 -> 20.0
+            session.loopReserveMeters < 35.0 -> 50.0
+            session.loopReserveMeters < 75.0 -> 100.0
+            else -> 0.0
+        }
+        transient.value = transient.value.copy(
+            roadMeasureSession = session.copy(loopReserveMeters = nextReserve)
+        )
+    }
+
+    fun convertMeasuredRoadToNewRoute() {
+        val session = transient.value.roadMeasureSession ?: return
+        if (session.vertices.size < 2) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Measure at least 2 road pins first", FeedbackTone.WARNING)
+            )
+            return
+        }
+        soundEffects.play(SoundCue.TAP_TICK)
+        transient.value = transient.value.copy(
+            showRouteSetupDialog = true,
+            editingRouteForDialog = null,
+            pendingMeasureVerticesForNewRoute = session.vertices
+        )
+    }
+
+    private fun handleRoadMeasureTap(
+        tap: LatLngPoint,
+        roadPolylinesProvider: ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)? = null
+    ) {
+        val session = transient.value.roadMeasureSession ?: return
+        val hitRadius = zoomTapToleranceMeters(latestCameraZoom, tap.latitude, dpRadius = 16.0)
+        val verts = session.vertices
+        if (verts.isNotEmpty() && GeoMath.haversineMeters(tap, verts.last()) <= hitRadius) {
+            undoRoadMeasurePin()
+            return
+        }
+        val pointA = verts.lastOrNull() ?: tap
+        val roads = roadPolylinesProvider?.invoke(pointA, tap).orEmpty()
+        handleRoadMeasureTarget(tap, roads)
+    }
+
     // --- Map Tap Handling ---
 
     fun onMapTap(
@@ -1120,6 +1402,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         when (state.mode) {
             MapInteractionMode.IDLE -> handleIdleMapTap(tap, screenPoint, state)
             MapInteractionMode.DRAWING -> handleDrawingMapTap(tap, roadPolylinesProvider)
+            MapInteractionMode.ROAD_MEASURE -> handleRoadMeasureTap(tap, roadPolylinesProvider)
             MapInteractionMode.EDIT_ROUTE -> handleEditRouteTap(tap)
             MapInteractionMode.EDIT_PIN -> handleEditPinTap(tap)
             MapInteractionMode.REPAIR_PICK -> handleRepairPickTap(tap)
@@ -1493,12 +1776,14 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         assetType: AssetType,
         label: String,
         notes: String,
-        loopMeters: Double = 0.0
+        loopMeters: Double = 0.0,
+        photoPaths: List<String> = emptyList()
     ) {
         val pending = transient.value.pendingPinPlacement ?: return
         val tech = uiState.value.settings.technicianName
         val cleanLabel = label.trim().ifEmpty { "${assetType.shortCode}-${(10..99).random()}" }
         val effectiveLoopMeters = if (assetType == AssetType.SLACK_COIL) loopMeters.coerceAtLeast(0.0) else 0.0
+        val encodedPhotos = PhotoAttachmentCodec.encode(photoPaths)
         val pin = AssetPinEntity(
             uuid = UUID.randomUUID().toString(),
             routeUuid = pending.snappedRouteUuid,
@@ -1512,7 +1797,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             isVisible = true,
             updatedAt = System.currentTimeMillis(),
             updatedBy = tech,
-            isDeleted = false
+            isDeleted = false,
+            photoPaths = encodedPhotos
         )
         viewModelScope.launch {
             repository.upsertPin(pin)
@@ -1566,7 +1852,12 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
-    fun saveEditPin(label: String, notes: String, loopMeters: Double = 0.0) {
+    fun saveEditPin(
+        label: String,
+        notes: String,
+        loopMeters: Double = 0.0,
+        photoPaths: List<String>? = null
+    ) {
         val session = transient.value.pinEditSession ?: return
         val tech = uiState.value.settings.technicianName
         val effectiveLoop = if (session.pin.assetType == AssetType.SLACK_COIL.name) {
@@ -1574,14 +1865,24 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         } else {
             0.0
         }
+        val oldPhotoIds = PhotoAttachmentCodec.decode(session.pin.photoPaths)
+        val encodedPhotos = if (photoPaths != null) PhotoAttachmentCodec.encode(photoPaths) else session.pin.photoPaths
+        val removedIds = if (photoPaths != null) oldPhotoIds.filterNot { it in photoPaths } else emptyList()
+
         val saved = session.pin.copy(
             label = label.trim().ifEmpty { session.pin.label },
             notes = notes.trim(),
             loopMeters = effectiveLoop,
             updatedAt = System.currentTimeMillis(),
-            updatedBy = tech
+            updatedBy = tech,
+            photoPaths = encodedPhotos
         )
         viewModelScope.launch {
+            if (removedIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    removedIds.forEach { OfflinePhotoStorage.deletePhotoFile(getApplication(), it) }
+                }
+            }
             repository.upsertPin(saved)
             soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
@@ -1590,6 +1891,57 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 selectedPin = saved,
                 statusFeedback = feedback("Updated ${saved.label}", FeedbackTone.SUCCESS),
                 visualBurst = nextBurst(FeedbackTone.SUCCESS)
+            )
+        }
+    }
+
+    fun updatePinPhotos(pin: AssetPinEntity, photoPaths: List<String>) {
+        val tech = uiState.value.settings.technicianName
+        val oldIds = PhotoAttachmentCodec.decode(pin.photoPaths)
+        val encoded = PhotoAttachmentCodec.encode(photoPaths)
+        val removedIds = oldIds.filterNot { it in photoPaths }
+        val updated = pin.copy(
+            photoPaths = encoded,
+            updatedAt = System.currentTimeMillis(),
+            updatedBy = tech
+        )
+        viewModelScope.launch {
+            if (removedIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    removedIds.forEach { OfflinePhotoStorage.deletePhotoFile(getApplication(), it) }
+                }
+            }
+            repository.upsertPin(updated)
+            val cur = transient.value
+            transient.value = cur.copy(
+                selectedPin = if (cur.selectedPin?.uuid == updated.uuid) updated else cur.selectedPin,
+                pinEditSession = if (cur.pinEditSession?.pin?.uuid == updated.uuid) {
+                    cur.pinEditSession.copy(pin = updated)
+                } else {
+                    cur.pinEditSession
+                }
+            )
+        }
+    }
+
+    fun updateRepairPhotos(repair: RepairLogEntity, photoPaths: List<String>) {
+        val oldIds = PhotoAttachmentCodec.decode(repair.photoPaths)
+        val encoded = PhotoAttachmentCodec.encode(photoPaths)
+        val removedIds = oldIds.filterNot { it in photoPaths }
+        val updated = repair.copy(
+            photoPaths = encoded,
+            updatedAt = System.currentTimeMillis()
+        )
+        viewModelScope.launch {
+            if (removedIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    removedIds.forEach { OfflinePhotoStorage.deletePhotoFile(getApplication(), it) }
+                }
+            }
+            repository.upsertRepair(updated)
+            val cur = transient.value
+            transient.value = cur.copy(
+                selectedRepair = if (cur.selectedRepair?.uuid == updated.uuid) updated else cur.selectedRepair
             )
         }
     }
@@ -1848,7 +2200,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         cause: String,
         hardwareUsed: String,
         otdrLossDb: Double,
-        notes: String
+        notes: String,
+        photoPaths: List<String> = emptyList()
     ) {
         val session = transient.value.repairPickSession ?: return
         val pA = session.pointA ?: return
@@ -1860,6 +2213,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val endC = if (pB != null) maxOf(pA.chainageMeters, pB.chainageMeters) else null
         val startPt = if (pB != null && pB.chainageMeters < pA.chainageMeters) pB.snappedPoint else pA.snappedPoint
         val endPt = if (pB != null && pB.chainageMeters < pA.chainageMeters) pA.snappedPoint else pB?.snappedPoint
+        val encodedPhotos = PhotoAttachmentCodec.encode(photoPaths)
 
         val repair = RepairLogEntity(
             uuid = UUID.randomUUID().toString(),
@@ -1879,7 +2233,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             repairedBy = tech,
             isVisible = true,
             updatedAt = now,
-            isDeleted = false
+            isDeleted = false,
+            photoPaths = encodedPhotos
         )
 
         viewModelScope.launch {

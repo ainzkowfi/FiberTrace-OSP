@@ -81,7 +81,8 @@ data class AssetPinEntity(
     val updatedAt: Long,
     val updatedBy: String,
     val isDeleted: Boolean = false,
-    val loopMeters: Double = 0.0
+    val loopMeters: Double = 0.0,
+    val photoPaths: String = ""
 )
 
 @JsonClass(generateAdapter = true)
@@ -115,7 +116,8 @@ data class RepairLogEntity(
     val repairedBy: String,
     val isVisible: Boolean = true,
     val updatedAt: Long,
-    val isDeleted: Boolean = false
+    val isDeleted: Boolean = false,
+    val photoPaths: String = ""
 )
 
 data class FiberRouteWithDetails(

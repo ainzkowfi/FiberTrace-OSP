@@ -81,6 +81,7 @@ object GeoJsonSyncConverter {
                         "chainageMeters" to pin.chainageMeters,
                         "notes" to pin.notes,
                         "loopMeters" to pin.loopMeters,
+                        "photoPaths" to pin.photoPaths,
                         "isVisible" to pin.isVisible,
                         "updatedAt" to pin.updatedAt,
                         "updatedBy" to pin.updatedBy
@@ -119,6 +120,7 @@ object GeoJsonSyncConverter {
                         "hardwareUsed" to repair.hardwareUsed,
                         "otdrLossDb" to repair.otdrLossDb,
                         "notes" to repair.notes,
+                        "photoPaths" to repair.photoPaths,
                         "repairedAt" to repair.repairedAt,
                         "repairedBy" to repair.repairedBy,
                         "isVisible" to repair.isVisible,
@@ -222,7 +224,8 @@ object GeoJsonSyncConverter {
                             repairedBy = (props["repairedBy"] as? String) ?: exportedBy,
                             isVisible = (props["isVisible"] as? Boolean) ?: true,
                             updatedAt = (props["updatedAt"] as? Number)?.toLong() ?: exportedAt,
-                            isDeleted = false
+                            isDeleted = false,
+                            photoPaths = (props["photoPaths"] as? String).orEmpty()
                         )
                     )
                 }
@@ -241,7 +244,7 @@ object GeoJsonSyncConverter {
                             name = routeName,
                             coreCount = (props["coreCount"] as? String)?.takeIf { it.isNotBlank() } ?: "24C",
                             colorHex = (props["colorHex"] as? String)?.takeIf { it.isNotBlank() } ?: "#00E5FF",
-                            slackPercent = (props["slackPercent"] as? Number)?.toDouble() ?: 0.0,
+                            slackPercent = (props["slackPercent"] as? Number)?.toDouble() ?: 3.0,
                             totalPhysicalMeters = (props["totalPhysicalMeters"] as? Number)?.toDouble() ?: computedLength,
                             isVisible = (props["isVisible"] as? Boolean) ?: true,
                             updatedAt = (props["updatedAt"] as? Number)?.toLong() ?: exportedAt,
@@ -285,7 +288,8 @@ object GeoJsonSyncConverter {
                             updatedAt = (props["updatedAt"] as? Number)?.toLong() ?: exportedAt,
                             updatedBy = (props["updatedBy"] as? String) ?: exportedBy,
                             isDeleted = false,
-                            loopMeters = (props["loopMeters"] as? Number)?.toDouble() ?: 0.0
+                            loopMeters = (props["loopMeters"] as? Number)?.toDouble() ?: 0.0,
+                            photoPaths = (props["photoPaths"] as? String).orEmpty()
                         )
                     )
                 }

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Route
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -76,6 +78,7 @@ import com.example.data.db.FiberRouteWithDetails
 import com.example.data.db.RepairLogEntity
 import com.example.data.db.RepairType
 import com.example.geo.GeoMath
+import com.example.media.PhotoAttachmentCodec
 import com.example.ui.theme.TabularMonoSmall
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,9 +97,11 @@ fun PlantManagerSheet(
     onOpenRepairHistory: (String) -> Unit,
     onTogglePinVisibility: (AssetPinEntity) -> Unit,
     onEditPin: (AssetPinEntity) -> Unit,
+    onOpenPinPhotos: (AssetPinEntity) -> Unit = {},
     onDeletePin: (AssetPinEntity) -> Unit,
     onToggleRepairVisibility: (RepairLogEntity) -> Unit,
     onDeleteRepair: (RepairLogEntity) -> Unit,
+    onOpenRepairPhotos: (RepairLogEntity) -> Unit = {},
     onShareRepairQr: (RepairLogEntity) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -130,13 +135,20 @@ fun PlantManagerSheet(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Plant Manager", style = MaterialTheme.typography.headlineSmall)
+                Text(
+                    text = "Plant Manager",
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
                 FilledTonalButton(
                     onClick = { onSetAllVisibility(!anyVisible) },
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier
                         .height(48.dp)
                         .testTag("master_visibility_toggle")
@@ -146,7 +158,7 @@ fun PlantManagerSheet(
                         contentDescription = null
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text(if (anyVisible) "Hide All" else "Show All")
+                    Text(if (anyVisible) "Hide All" else "Show All", maxLines = 1)
                 }
             }
 
@@ -158,19 +170,19 @@ fun PlantManagerSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Routes (${routes.size})") },
+                    text = { Text("Routes (${routes.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("tab_routes")
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Pins (${pins.size})") },
+                    text = { Text("Pins (${pins.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("tab_pins")
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("Repairs (${repairs.size})") },
+                    text = { Text("Repairs (${repairs.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("tab_repairs")
                 )
             }
@@ -180,7 +192,7 @@ fun PlantManagerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f, fill = false)
-                    .heightIn(min = 180.dp, max = 420.dp),
+                    .heightIn(min = 160.dp, max = 440.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -206,24 +218,39 @@ fun PlantManagerSheet(
                                         .clickable { onFocusRoute(details) }
                                         .testTag("manager_route_${r.uuid}")
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        ColorSwatchDot(r.colorHex, size = 18.dp)
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(r.name, style = MaterialTheme.typography.titleMedium)
-                                            val loopSuffix = if (details.totalLoopMeters > 0.0) {
-                                                " + ${GeoMath.formatCompactMeters(details.totalLoopMeters)} loops"
-                                            } else ""
-                                            Text(
-                                                "${r.coreCount} • ${GeoMath.formatCompactMeters(r.totalPhysicalMeters)} (+${r.slackPercent}%)$loopSuffix",
-                                                style = TabularMonoSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            ColorSwatchDot(r.colorHex, size = 18.dp)
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = r.name,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val loopSuffix = if (details.totalLoopMeters > 0.0) {
+                                                    " + ${GeoMath.formatCompactMeters(details.totalLoopMeters)} loops"
+                                                } else ""
+                                                Text(
+                                                    "${r.coreCount} • ${GeoMath.formatCompactMeters(r.totalPhysicalMeters)} (+${r.slackPercent}%)$loopSuffix",
+                                                    style = TabularMonoSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
                                             if (details.repairCount > 0) {
-                                                Spacer(Modifier.height(6.dp))
                                                 Surface(
                                                     shape = CircleShape,
                                                     color = MaterialTheme.colorScheme.secondaryContainer,
@@ -232,7 +259,7 @@ fun PlantManagerSheet(
                                                         .clickable { onOpenRepairHistory(r.uuid) }
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Icon(
@@ -249,41 +276,48 @@ fun PlantManagerSheet(
                                                         )
                                                     }
                                                 }
+                                            } else {
+                                                Spacer(Modifier.width(1.dp))
                                             }
-                                        }
-                                        IconButton(
-                                            onClick = { onShareRouteQr(details) },
-                                            modifier = Modifier.testTag("share_route_qr_${r.uuid}")
-                                        ) {
-                                            Icon(Icons.Default.QrCode2, contentDescription = "Share QR")
-                                        }
-                                        IconButton(
-                                            onClick = { onToggleRouteVisibility(r) },
-                                            modifier = Modifier.testTag("eye_route_${r.uuid}")
-                                        ) {
-                                            Icon(
-                                                if (r.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                                contentDescription = "Toggle visibility"
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = { onEditRoute(details) },
-                                            modifier = Modifier.testTag("edit_route_${r.uuid}")
-                                        ) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Edit route")
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onDeleteRoute(r)
-                                            },
-                                            modifier = Modifier.testTag("delete_route_${r.uuid}")
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = "Delete route",
-                                                tint = MaterialTheme.colorScheme.error
-                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                IconButton(
+                                                    onClick = { onShareRouteQr(details) },
+                                                    modifier = Modifier.testTag("share_route_qr_${r.uuid}")
+                                                ) {
+                                                    Icon(Icons.Default.QrCode2, contentDescription = "Share QR")
+                                                }
+                                                IconButton(
+                                                    onClick = { onToggleRouteVisibility(r) },
+                                                    modifier = Modifier.testTag("eye_route_${r.uuid}")
+                                                ) {
+                                                    Icon(
+                                                        if (r.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                        contentDescription = "Toggle visibility"
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { onEditRoute(details) },
+                                                    modifier = Modifier.testTag("edit_route_${r.uuid}")
+                                                ) {
+                                                    Icon(Icons.Default.Edit, contentDescription = "Edit route")
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        onDeleteRoute(r)
+                                                    },
+                                                    modifier = Modifier.testTag("delete_route_${r.uuid}")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "Delete route",
+                                                        tint = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -306,49 +340,106 @@ fun PlantManagerSheet(
                                     color = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        val assetEnum = com.example.data.db.AssetType.entries.find { it.name == pin.assetType }
-                                        Badge(
-                                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(assetEnum?.shortCode ?: pin.assetType.take(4))
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(pin.label, style = MaterialTheme.typography.titleMedium)
-                                            val coilText = if (pin.loopMeters > 0.0) {
-                                                "+${GeoMath.formatCompactMeters(pin.loopMeters)} loop • "
-                                            } else ""
-                                            Text(
-                                                "$coilText@ ${GeoMath.formatCompactMeters(pin.chainageMeters)} • ${pin.notes.ifBlank { "No notes" }}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        IconButton(onClick = { onTogglePinVisibility(pin) }) {
-                                            Icon(
-                                                if (pin.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                                contentDescription = "Toggle pin visibility"
-                                            )
-                                        }
-                                        IconButton(onClick = { onEditPin(pin) }) {
-                                            Icon(Icons.Default.Edit, contentDescription = "Edit pin")
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onDeletePin(pin)
+                                            val assetEnum = com.example.data.db.AssetType.entries.find { it.name == pin.assetType }
+                                            Badge(
+                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                            ) {
+                                                Text(assetEnum?.shortCode ?: pin.assetType.take(4))
                                             }
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = pin.label,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                val coilText = if (pin.loopMeters > 0.0) {
+                                                    "+${GeoMath.formatCompactMeters(pin.loopMeters)} loop • "
+                                                } else ""
+                                                Text(
+                                                    "$coilText@ ${GeoMath.formatCompactMeters(pin.chainageMeters)} • ${pin.notes.ifBlank { "No notes" }}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        val pinPhotoCount = remember(pin.photoPaths) { PhotoAttachmentCodec.decode(pin.photoPaths).size }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = "Delete pin",
-                                                tint = MaterialTheme.colorScheme.error
-                                            )
+                                            if (pinPhotoCount > 0) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .clickable { onOpenPinPhotos(pin) }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.PhotoLibrary,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(
+                                                            "$pinPhotoCount Photos",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Spacer(Modifier.width(1.dp))
+                                            }
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                IconButton(
+                                                    onClick = { onOpenPinPhotos(pin) },
+                                                    modifier = Modifier.testTag("pin_photos_${pin.uuid}")
+                                                ) {
+                                                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Pin photos")
+                                                }
+                                                IconButton(onClick = { onTogglePinVisibility(pin) }) {
+                                                    Icon(
+                                                        if (pin.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                        contentDescription = "Toggle pin visibility"
+                                                    )
+                                                }
+                                                IconButton(onClick = { onEditPin(pin) }) {
+                                                    Icon(Icons.Default.Edit, contentDescription = "Edit pin")
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        onDeletePin(pin)
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "Delete pin",
+                                                        tint = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -377,58 +468,115 @@ fun PlantManagerSheet(
                                     color = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.errorContainer)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                Icons.Default.Build,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("$routeName $spanText", style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                "${repair.cause} • ${repair.hardwareUsed} • ${repair.otdrLossDb} dB",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                "${formatTimestamp(repair.repairedAt)} by ${repair.repairedBy}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        IconButton(onClick = { onShareRepairQr(repair) }) {
-                                            Icon(Icons.Default.QrCode2, contentDescription = "Share repair QR")
-                                        }
-                                        IconButton(onClick = { onToggleRepairVisibility(repair) }) {
-                                            Icon(
-                                                if (repair.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                                                contentDescription = "Toggle repair visibility"
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                onDeleteRepair(repair)
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier
+                                                    .size(38.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.errorContainer)
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Build,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
                                             }
+                                            Spacer(Modifier.width(12.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "$routeName $spanText",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "${repair.cause} • ${repair.hardwareUsed} • ${repair.otdrLossDb} dB",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    "${formatTimestamp(repair.repairedAt)} by ${repair.repairedBy}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        val repairPhotoCount = remember(repair.photoPaths) { PhotoAttachmentCodec.decode(repair.photoPaths).size }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                Icons.Default.Delete,
-                                                contentDescription = "Delete repair",
-                                                tint = MaterialTheme.colorScheme.error
-                                            )
+                                            if (repairPhotoCount > 0) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                                    modifier = Modifier
+                                                        .clip(CircleShape)
+                                                        .clickable { onOpenRepairPhotos(repair) }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.PhotoLibrary,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            modifier = Modifier.size(14.dp)
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(
+                                                            "$repairPhotoCount Photos",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                        )
+                                                    }
+                                                }
+                                            } else {
+                                                Spacer(Modifier.width(1.dp))
+                                            }
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                IconButton(
+                                                    onClick = { onOpenRepairPhotos(repair) },
+                                                    modifier = Modifier.testTag("repair_photos_${repair.uuid}")
+                                                ) {
+                                                    Icon(Icons.Default.PhotoLibrary, contentDescription = "Repair photos")
+                                                }
+                                                IconButton(onClick = { onShareRepairQr(repair) }) {
+                                                    Icon(Icons.Default.QrCode2, contentDescription = "Share repair QR")
+                                                }
+                                                IconButton(onClick = { onToggleRepairVisibility(repair) }) {
+                                                    Icon(
+                                                        if (repair.isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                                        contentDescription = "Toggle repair visibility"
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        onDeleteRepair(repair)
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "Delete repair",
+                                                        tint = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -495,7 +643,8 @@ fun RepairHistoryModal(
     routeName: String,
     repairs: List<RepairLogEntity>,
     onDismiss: () -> Unit,
-    onShareRepairQr: (RepairLogEntity) -> Unit
+    onShareRepairQr: (RepairLogEntity) -> Unit,
+    onOpenRepairPhotos: (RepairLogEntity) -> Unit = {}
 ) {
     Dialog(
         onDismissRequest = onDismiss,
@@ -571,8 +720,13 @@ fun RepairHistoryModal(
                                         }
                                         Text("${formatTimestamp(r.repairedAt)} • ${r.repairedBy}", style = MaterialTheme.typography.labelSmall)
                                     }
-                                    IconButton(onClick = { onShareRepairQr(r) }) {
-                                        Icon(Icons.Default.QrCode2, contentDescription = "Share repair QR")
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        IconButton(onClick = { onOpenRepairPhotos(r) }) {
+                                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Repair photos")
+                                        }
+                                        IconButton(onClick = { onShareRepairQr(r) }) {
+                                            Icon(Icons.Default.QrCode2, contentDescription = "Share repair QR")
+                                        }
                                     }
                                 }
                             }

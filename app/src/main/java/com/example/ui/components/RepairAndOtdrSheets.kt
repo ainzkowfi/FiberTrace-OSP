@@ -3,7 +3,9 @@ package com.example.ui.components
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -50,8 +52,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.db.AssetPinEntity
@@ -141,7 +146,7 @@ fun RepairLogSheet(
     session: RepairPickSession,
     technicianName: String,
     onDismiss: () -> Unit,
-    onSave: (cause: String, hardware: String, otdrLossDb: Double, notes: String) -> Unit
+    onSave: (cause: String, hardware: String, otdrLossDb: Double, notes: String, photoPaths: List<String>) -> Unit
 ) {
     val causes = listOf("Truck/Vehicle Snag", "Tree/Branch", "Typhoon/Wind", "Rodent", "Road Work", "Other")
     val hardwares = listOf("Dome Closure", "Inline Closure", "Mechanical Splice", "New Span Pulled")
@@ -154,6 +159,7 @@ fun RepairLogSheet(
     }
     var lossText by remember { mutableStateOf("0.15") }
     var notes by remember { mutableStateOf("") }
+    var photoIds by remember { mutableStateOf<List<String>>(emptyList()) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     val pA = session.pointA ?: return
@@ -267,33 +273,41 @@ fun RepairLogSheet(
                     .testTag("repair_notes_input")
             )
 
+            FieldPhotoPickerSection(
+                photoIds = photoIds,
+                onPhotoIdsChanged = { photoIds = it }
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                         .testTag("cancel_repair_form_button")
-                ) { Text("Cancel") }
+                ) { Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 Button(
                     onClick = {
                         onSave(
                             selectedCause,
                             selectedHardware,
                             lossText.toDoubleOrNull() ?: 0.0,
-                            notes
+                            notes,
+                            photoIds
                         )
                     },
                     shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1.3f)
                         .height(48.dp)
                         .testTag("save_repair_button")
-                ) { Text("Save Repair") }
+                ) { Text("Save Repair", maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
     }
@@ -330,7 +344,7 @@ fun OtdrSetupSheet(
     var distanceInput by remember { mutableStateOf("1250") }
     var unitIsKm by remember { mutableStateOf(false) }
     var slackInput by remember(selectedRoute) {
-        mutableStateOf((selectedRoute?.route?.slackPercent ?: 0.0).toString())
+        mutableStateOf((selectedRoute?.route?.slackPercent ?: 3.0).toString())
     }
     var launchCableInput by remember { mutableStateOf("0") }
 
@@ -395,16 +409,34 @@ fun OtdrSetupSheet(
                 }
 
                 Text("Test Origin", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                val origins = OtdrOriginMode.entries
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    origins.forEachIndexed { idx, mode ->
-                        SegmentedButton(
-                            selected = originMode == mode,
-                            onClick = { originMode = mode },
-                            shape = SegmentedButtonDefaults.itemShape(index = idx, count = origins.size),
-                            modifier = Modifier.testTag("otdr_origin_${mode.name}")
-                        ) {
-                            Text(mode.label, maxLines = 1)
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val compactOrigin = maxWidth < 380.dp
+                    val origins = OtdrOriginMode.entries
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        origins.forEachIndexed { idx, mode ->
+                            val shortLabel = when (mode) {
+                                OtdrOriginMode.START_TO_END -> if (compactOrigin) "0m->End" else "Start->End"
+                                OtdrOriginMode.END_TO_START -> if (compactOrigin) "End->0m" else "End->Start"
+                                OtdrOriginMode.FROM_PIN -> if (compactOrigin) "From Pin" else "From Pin"
+                            }
+                            SegmentedButton(
+                                selected = originMode == mode,
+                                onClick = { originMode = mode },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = origins.size),
+                                icon = {},
+                                modifier = Modifier.testTag("otdr_origin_${mode.name}")
+                            ) {
+                                Text(
+                                    text = shortLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = if (compactOrigin) 11.sp else 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }
@@ -522,15 +554,16 @@ fun OtdrSetupSheet(
                 Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
                         shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp)
-                    ) { Text("Cancel") }
+                    ) { Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     Button(
                         onClick = {
                             val route = selectedRoute ?: return@Button
@@ -541,11 +574,12 @@ fun OtdrSetupSheet(
                             onLaunchOtdr(route, originMode, selectedPin, distMeters, slack, launch)
                         },
                         shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier
                             .weight(1.4f)
                             .height(48.dp)
                             .testTag("launch_otdr_button")
-                    ) { Text("Pinpoint Fault") }
+                    ) { Text("Pinpoint Fault", maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 }
             }
         }

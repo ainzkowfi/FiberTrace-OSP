@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -80,7 +81,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ainzkowfi.fibertrace.BuildConfig
 import com.example.data.db.LabelDensity
 import com.example.data.db.MapStyleMode
@@ -240,14 +243,16 @@ fun MapSettingsSheet(
                                                 } else {
                                                     MaterialTheme.colorScheme.onSurface
                                                 },
-                                                maxLines = 1
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
                                             if (mapEntry.isBuiltIn) {
                                                 Badge(
                                                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                                 ) {
-                                                    Text("Built-in")
+                                                    Text("Built-in", maxLines = 1)
                                                 }
                                             }
                                         }
@@ -321,27 +326,31 @@ fun MapSettingsSheet(
                             selected = settings.mapStyleMode == MapStyleMode.DAY_GLARE,
                             onClick = { onStyleModeChange(MapStyleMode.DAY_GLARE) },
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            icon = {
-                                SegmentedButtonDefaults.Icon(active = settings.mapStyleMode == MapStyleMode.DAY_GLARE) {
-                                    Icon(Icons.Default.WbSunny, contentDescription = null, modifier = Modifier.size(18.dp))
-                                }
-                            },
+                            icon = {},
                             modifier = Modifier.testTag("style_day_glare_chip")
                         ) {
-                            Text("Day-Glare", maxLines = 1)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.WbSunny, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Day-Glare", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         SegmentedButton(
                             selected = settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE,
                             onClick = { onStyleModeChange(MapStyleMode.NIGHT_OUTAGE) },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            icon = {
-                                SegmentedButtonDefaults.Icon(active = settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE) {
-                                    Icon(Icons.Default.DarkMode, contentDescription = null, modifier = Modifier.size(18.dp))
-                                }
-                            },
+                            icon = {},
                             modifier = Modifier.testTag("style_night_outage_chip")
                         ) {
-                            Text("Night Outage", maxLines = 1)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.DarkMode, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Night Outage", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
 
@@ -356,9 +365,16 @@ fun MapSettingsSheet(
                                     onLabelDensityChange(density)
                                 },
                                 shape = SegmentedButtonDefaults.itemShape(index = idx, count = densities.size),
+                                icon = {},
                                 modifier = Modifier.testTag("label_density_${density.name}")
                             ) {
-                                Text(density.label, maxLines = 1)
+                                Text(
+                                    text = density.label,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -477,9 +493,10 @@ fun MapSettingsSheet(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    val syncBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
                             onClick = {
@@ -487,14 +504,15 @@ fun MapSettingsSheet(
                                 onExportFullPlantQr()
                             },
                             shape = CircleShape,
+                            contentPadding = syncBtnPadding,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
                                 .testTag("settings_generate_full_qr_button")
                         ) {
-                            Icon(Icons.Default.QrCode2, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Full Plant QR", maxLines = 1)
+                            Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Full Plant QR", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         FilledTonalButton(
                             onClick = {
@@ -502,19 +520,20 @@ fun MapSettingsSheet(
                                 onOpenQrScanner()
                             },
                             shape = CircleShape,
+                            contentPadding = syncBtnPadding,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(50.dp)
                                 .testTag("settings_scan_qr_button")
                         ) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Scan QR", maxLines = 1)
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Scan QR", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         OutlinedButton(
                             onClick = {
@@ -522,14 +541,15 @@ fun MapSettingsSheet(
                                 onExportFullPlantWispClick()
                             },
                             shape = CircleShape,
+                            contentPadding = syncBtnPadding,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("settings_export_wisp_button")
                         ) {
-                            Icon(Icons.Default.FileUpload, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Export .wisp", maxLines = 1)
+                            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Export .wisp", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         OutlinedButton(
                             onClick = {
@@ -537,14 +557,15 @@ fun MapSettingsSheet(
                                 onExportFullPlantGeoJsonClick()
                             },
                             shape = CircleShape,
+                            contentPadding = syncBtnPadding,
                             modifier = Modifier
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag("settings_export_geojson_button")
                         ) {
-                            Icon(Icons.Default.Public, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("GeoJSON", maxLines = 1)
+                            Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("GeoJSON", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     OutlinedButton(
@@ -553,6 +574,7 @@ fun MapSettingsSheet(
                             onImportSyncFileClick()
                         },
                         shape = CircleShape,
+                        contentPadding = syncBtnPadding,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -560,7 +582,7 @@ fun MapSettingsSheet(
                     ) {
                         Icon(Icons.Default.FileDownload, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
-                        Text("Import .wisp / GeoJSON File")
+                        Text("Import .wisp / GeoJSON File", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }

@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
@@ -67,38 +68,25 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Redo
-import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.GpsFixed
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Place
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Timeline
-import androidx.compose.material.icons.filled.TouchApp
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
@@ -160,8 +148,10 @@ import com.example.ui.components.EditPinActionDock
 import com.example.ui.components.EditPinMetadataDialog
 import com.example.ui.components.EditRouteActionDock
 import com.example.ui.components.MapSettingsSheet
+import com.example.media.PhotoAttachmentCodec
 import com.example.ui.components.OtdrActionDock
 import com.example.ui.components.OtdrSetupSheet
+import com.example.ui.components.PhotoAttachmentsDialog
 import com.example.ui.components.PinInspectionActionDock
 import com.example.ui.components.PlantManagerSheet
 import com.example.ui.components.QrExportDialog
@@ -170,6 +160,7 @@ import com.example.ui.components.RepairHistoryModal
 import com.example.ui.components.RepairInspectionActionDock
 import com.example.ui.components.RepairLogSheet
 import com.example.ui.components.RepairPickActionDock
+import com.example.ui.components.RoadMeasureActionDock
 import com.example.ui.components.RouteInspectionActionDock
 import com.example.ui.components.RouteSetupDialog
 import com.example.ui.components.TopDrawingInfoCard
@@ -179,6 +170,7 @@ import com.example.ui.components.TopOtdrInfoCard
 import com.example.ui.components.TopPinInspectionInfoCard
 import com.example.ui.components.TopRepairInspectionInfoCard
 import com.example.ui.components.TopRepairPickInfoCard
+import com.example.ui.components.TopRoadMeasureInfoCard
 import com.example.ui.components.TopRouteInspectionInfoCard
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.FiberEmerald
@@ -229,6 +221,14 @@ fun MainMapScreen(
     onRedoDot: () -> Unit,
     onSaveDrawing: () -> Unit,
     onCancelDrawing: () -> Unit,
+    onStartRoadMeasure: () -> Unit = {},
+    onDropRoadMeasureCrosshair: (List<List<LatLngPoint>>) -> Unit = {},
+    onConvertMeasuredToRoute: () -> Unit = {},
+    onCycleMeasureSlack: () -> Unit = {},
+    onCycleMeasureLoopReserve: () -> Unit = {},
+    onUndoRoadMeasure: () -> Unit = {},
+    onClearRoadMeasure: () -> Unit = {},
+    onExitRoadMeasure: () -> Unit = {},
     onSelectRouteFromBubble: (String) -> Unit,
     onDismissSelection: () -> Unit,
     onSetShowPlantManager: (Boolean) -> Unit,
@@ -246,10 +246,11 @@ fun MainMapScreen(
     onCancelEditRoute: () -> Unit,
     onStartAddPin: (com.example.data.db.AssetType) -> Unit,
     onDismissPendingPin: () -> Unit,
-    onSaveNewPin: (com.example.data.db.AssetType, String, String, Double) -> Unit,
+    onSaveNewPin: (com.example.data.db.AssetType, String, String, Double, List<String>) -> Unit,
     onStartEditPin: (AssetPinEntity) -> Unit,
     onMoveEditPinToCrosshair: () -> Unit,
-    onSaveEditPin: (String, String, Double) -> Unit,
+    onSaveEditPin: (String, String, Double, List<String>) -> Unit,
+    onUpdatePinPhotos: (AssetPinEntity, List<String>) -> Unit = { _, _ -> },
     onCancelEditPin: () -> Unit,
     onRequestDeleteRoute: (com.example.data.db.FiberRouteEntity) -> Unit,
     onRequestDeletePin: (AssetPinEntity) -> Unit,
@@ -263,7 +264,8 @@ fun MainMapScreen(
     onSnapRepairCrosshair: () -> Unit,
     onSnapRepairGps: () -> Unit,
     onSelectCorridorCableForRepair: (com.example.geo.CorridorCandidate) -> Unit,
-    onSaveRepairLog: (String, String, Double, String) -> Unit,
+    onSaveRepairLog: (String, String, Double, String, List<String>) -> Unit,
+    onUpdateRepairPhotos: (RepairLogEntity, List<String>) -> Unit = { _, _ -> },
     onCancelRepairPick: () -> Unit,
     onLaunchOtdr: (FiberRouteWithDetails, com.example.viewmodel.OtdrOriginMode, AssetPinEntity?, Double, Double, Double) -> Unit,
     onLogRepairAtOtdrFault: () -> Unit,
@@ -286,6 +288,8 @@ fun MainMapScreen(
 ) {
     var fabExpanded by remember { mutableStateOf(false) }
     var showEditPinMetadataDialog by remember { mutableStateOf(false) }
+    var photoModalPinUuid by remember { mutableStateOf<String?>(null) }
+    var photoModalRepairUuid by remember { mutableStateOf<String?>(null) }
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val roadFeatureProvider = remember { MapRoadFeatureProvider() }
@@ -354,6 +358,7 @@ fun MainMapScreen(
         when {
             fabExpanded -> fabExpanded = false
             state.mode == MapInteractionMode.DRAWING -> onCancelDrawing()
+            state.mode == MapInteractionMode.ROAD_MEASURE -> onExitRoadMeasure()
             state.mode == MapInteractionMode.EDIT_ROUTE -> onCancelEditRoute()
             state.mode == MapInteractionMode.EDIT_PIN -> onCancelEditPin()
             state.mode == MapInteractionMode.REPAIR_PICK -> onCancelRepairPick()
@@ -364,6 +369,7 @@ fun MainMapScreen(
 
     val isOtdrLocateActive = state.mode == MapInteractionMode.OTDR_LOCATE && state.otdrSession != null
     val needsPulse = (state.mode == MapInteractionMode.DRAWING && !state.drawingSession?.vertices.isNullOrEmpty()) ||
+        (state.mode == MapInteractionMode.ROAD_MEASURE && !state.roadMeasureSession?.vertices.isNullOrEmpty()) ||
         isOtdrLocateActive
     val pulseProgress = if (needsPulse) {
         val infinitePulse = rememberInfiniteTransition(label = "radar_pulse")
@@ -382,18 +388,20 @@ fun MainMapScreen(
 
     val activeDraftVertices = when (state.mode) {
         MapInteractionMode.DRAWING -> state.drawingSession?.vertices.orEmpty()
+        MapInteractionMode.ROAD_MEASURE -> state.roadMeasureSession?.vertices.orEmpty()
         MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.vertices.orEmpty()
         else -> emptyList()
     }
     val activeDraftColor = when (state.mode) {
         MapInteractionMode.DRAWING -> state.drawingSession?.colorHex
+        MapInteractionMode.ROAD_MEASURE -> "#FFB300"
         MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.route?.colorHex
         else -> null
     }
 
     val otdrFaultPoint = if (isOtdrLocateActive) state.otdrSession?.faultPoint else null
     val otdrSuspectIds = if (isOtdrLocateActive) state.otdrSession?.suspectRepairUuids.orEmpty() else emptySet()
-    val isDrawingMode = state.mode == MapInteractionMode.DRAWING
+    val isDrawingMode = state.mode == MapInteractionMode.DRAWING || state.mode == MapInteractionMode.ROAD_MEASURE
     val isEditRouteMode = state.mode == MapInteractionMode.EDIT_ROUTE
     val editSelectedIdx = state.routeEditSession?.selectedVertexIndex
     val tetherRaw = state.repairPickSession?.tetherRawPoint
@@ -440,6 +448,7 @@ fun MainMapScreen(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val density = LocalDensity.current
+        val availableHeight = maxHeight
         val boxWidthPx = with(density) { maxWidth.toPx() }
         val boxHeightPx = with(density) { maxHeight.toPx() }
 
@@ -524,6 +533,7 @@ fun MainMapScreen(
                 else -> "IDLE_STATS"
             }
             MapInteractionMode.DRAWING -> "DRAWING"
+            MapInteractionMode.ROAD_MEASURE -> "ROAD_MEASURE"
             MapInteractionMode.EDIT_ROUTE -> "EDIT_ROUTE"
             MapInteractionMode.EDIT_PIN -> "EDIT_PIN"
             MapInteractionMode.REPAIR_PICK -> "REPAIR_PICK"
@@ -565,6 +575,7 @@ fun MainMapScreen(
                         else -> TopStatsBar(state = state)
                     }
                     MapInteractionMode.DRAWING -> state.drawingSession?.let { TopDrawingInfoCard(it) }
+                    MapInteractionMode.ROAD_MEASURE -> state.roadMeasureSession?.let { TopRoadMeasureInfoCard(it) }
                     MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let { TopEditRouteInfoCard(it) }
                     MapInteractionMode.EDIT_PIN -> state.pinEditSession?.pin?.let { TopEditPinInfoCard(it) }
                     MapInteractionMode.REPAIR_PICK -> if (state.repairPickSession?.showRepairForm == false) {
@@ -600,10 +611,36 @@ fun MainMapScreen(
                 else -> "BOTTOM_IDLE"
             }
             MapInteractionMode.DRAWING -> "BOTTOM_DRAWING"
+            MapInteractionMode.ROAD_MEASURE -> "BOTTOM_ROAD_MEASURE"
             MapInteractionMode.EDIT_ROUTE -> "BOTTOM_EDIT_ROUTE"
             MapInteractionMode.EDIT_PIN -> "BOTTOM_EDIT_PIN"
             MapInteractionMode.REPAIR_PICK -> "BOTTOM_REPAIR_PICK"
             MapInteractionMode.OTDR_LOCATE -> "BOTTOM_OTDR"
+        }
+
+        val showSpeedDial = state.mode == MapInteractionMode.IDLE &&
+            state.selectedRouteUuid == null &&
+            state.selectedPin == null &&
+            state.selectedRepair == null &&
+            fabExpanded
+
+        // Fading backdrop dim scrim so everything except the Add actions menu & center FAB dims smoothly
+        AnimatedVisibility(
+            visible = showSpeedDial,
+            enter = fadeIn(tween(240)),
+            exit = fadeOut(tween(180))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { fabExpanded = false }
+                    )
+                    .testTag("speed_dial_dim_scrim")
+            )
         }
 
         Column(
@@ -619,13 +656,9 @@ fun MainMapScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // 4-Action Flat Speed-Dial Grid blooming above center '+' button in pure IDLE
+            // Action Flat Speed-Dial Grid blooming above center '+' button in pure IDLE
             AnimatedVisibility(
-                visible = state.mode == MapInteractionMode.IDLE &&
-                    state.selectedRouteUuid == null &&
-                    state.selectedPin == null &&
-                    state.selectedRepair == null &&
-                    fabExpanded,
+                visible = showSpeedDial,
                 enter = scaleIn(
                     initialScale = 0.72f,
                     animationSpec = spring(dampingRatio = 0.65f, stiffness = 380f)
@@ -641,10 +674,24 @@ fun MainMapScreen(
                     modifier = Modifier
                         .widthIn(max = 420.dp)
                         .fillMaxWidth()
+                        .heightIn(max = (availableHeight * 0.55f).coerceAtLeast(220.dp))
+                        .verticalScroll(rememberScrollState())
                         .testTag("speed_dial_menu"),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    FlatSpeedDialTile(
+                        label = "Road Measure (+Sag & Span)",
+                        icon = Icons.Default.Straighten,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        testTag = "fab_road_measure",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            fabExpanded = false
+                            onStartRoadMeasure()
+                        }
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -724,6 +771,7 @@ fun MainMapScreen(
                                 onClose = onDismissSelection,
                                 onToggleVisibility = { onToggleRepairVisibility(r.uuid, r.isVisible) },
                                 onShareQr = { onExportRepairQr(r) },
+                                onOpenPhotos = { photoModalRepairUuid = r.uuid },
                                 onDelete = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onRequestDeleteRepair(r)
@@ -737,6 +785,7 @@ fun MainMapScreen(
                                 onClose = onDismissSelection,
                                 onToggleVisibility = { onTogglePinVisibility(pin.uuid, pin.isVisible) },
                                 onEdit = { onStartEditPin(pin) },
+                                onOpenPhotos = { photoModalPinUuid = pin.uuid },
                                 onDelete = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onRequestDeletePin(pin)
@@ -811,6 +860,23 @@ fun MainMapScreen(
                             onRedo = onRedoDot,
                             onCancel = onCancelDrawing,
                             onSave = onSaveDrawing
+                        )
+                    }
+                    MapInteractionMode.ROAD_MEASURE -> state.roadMeasureSession?.let { session ->
+                        RoadMeasureActionDock(
+                            session = session,
+                            onDropPinCrosshair = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val pointA = session.vertices.lastOrNull() ?: state.cameraCenter
+                                val roads = roadFeatureProvider.queryRoadsBetween(pointA, state.cameraCenter)
+                                onDropRoadMeasureCrosshair(roads)
+                            },
+                            onUseAsRoute = onConvertMeasuredToRoute,
+                            onCycleSlack = onCycleMeasureSlack,
+                            onCycleLoopReserve = onCycleMeasureLoopReserve,
+                            onUndo = onUndoRoadMeasure,
+                            onClear = onClearRoadMeasure,
+                            onClose = onExitRoadMeasure
                         )
                     }
                     MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let { edit ->
@@ -1006,9 +1072,9 @@ fun MainMapScreen(
         EditPinMetadataDialog(
             pin = state.pinEditSession.pin,
             onDismiss = { showEditPinMetadataDialog = false },
-            onSave = { lbl, nts, loopM ->
+            onSave = { lbl, nts, loopM, photos ->
                 showEditPinMetadataDialog = false
-                onSaveEditPin(lbl, nts, loopM)
+                onSaveEditPin(lbl, nts, loopM, photos)
             }
         )
     }
@@ -1031,9 +1097,11 @@ fun MainMapScreen(
             },
             onTogglePinVisibility = { onTogglePinVisibility(it.uuid, it.isVisible) },
             onEditPin = onStartEditPin,
+            onOpenPinPhotos = { photoModalPinUuid = it.uuid },
             onDeletePin = onRequestDeletePin,
             onToggleRepairVisibility = { onToggleRepairVisibility(it.uuid, it.isVisible) },
             onDeleteRepair = onRequestDeleteRepair,
+            onOpenRepairPhotos = { photoModalRepairUuid = it.uuid },
             onShareRepairQr = onExportRepairQr
         )
     }
@@ -1045,7 +1113,8 @@ fun MainMapScreen(
             routeName = route?.route?.name ?: "Route",
             repairs = routeRepairs,
             onDismiss = { onOpenRepairHistory(null) },
-            onShareRepairQr = onExportRepairQr
+            onShareRepairQr = onExportRepairQr,
+            onOpenRepairPhotos = { photoModalRepairUuid = it.uuid }
         )
     }
 
@@ -1178,6 +1247,31 @@ fun MainMapScreen(
                 }
             },
             modifier = Modifier.testTag("unsupported_schema_dialog")
+        )
+    }
+
+    val activePhotoPin = photoModalPinUuid?.let { id ->
+        state.pins.find { it.uuid == id } ?: state.selectedPin?.takeIf { it.uuid == id }
+    }
+    if (activePhotoPin != null) {
+        PhotoAttachmentsDialog(
+            title = "${activePhotoPin.label} Photos",
+            photoIds = PhotoAttachmentCodec.decode(activePhotoPin.photoPaths),
+            onDismiss = { photoModalPinUuid = null },
+            onSavePhotos = { updated -> onUpdatePinPhotos(activePhotoPin, updated) }
+        )
+    }
+
+    val activePhotoRepair = photoModalRepairUuid?.let { id ->
+        state.repairs.find { it.uuid == id } ?: state.selectedRepair?.takeIf { it.uuid == id }
+    }
+    if (activePhotoRepair != null) {
+        val repairRouteName = state.routes.find { it.route.uuid == activePhotoRepair.routeUuid }?.route?.name ?: "Repair"
+        PhotoAttachmentsDialog(
+            title = "$repairRouteName Repair Photos",
+            photoIds = PhotoAttachmentCodec.decode(activePhotoRepair.photoPaths),
+            onDismiss = { photoModalRepairUuid = null },
+            onSavePhotos = { updated -> onUpdateRepairPhotos(activePhotoRepair, updated) }
         )
     }
 }
@@ -1556,29 +1650,40 @@ internal fun IdleBottomHud(
         label = "fab_drag_offset"
     )
 
+    val barDimAlpha by animateFloatAsState(
+        targetValue = if (fabExpanded) 0.28f else 1f,
+        animationSpec = tween(durationMillis = 220),
+        label = "idle_bar_dim_alpha"
+    )
+
     // Material 3 Floating Navigation Dock + Protruding M3 FloatingActionButton
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .widthIn(max = 560.dp)
             .fillMaxWidth()
     ) {
+        val compactBar = maxWidth < 360.dp
+        val cradleWidth = if (compactBar) 66.dp else 76.dp
+        val barHorizontalPadding = if (compactBar) 4.dp else 10.dp
+
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
             contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             tonalElevation = 4.dp,
-            shadowElevation = 8.dp,
+            shadowElevation = if (fabExpanded) 2.dp else 8.dp,
             modifier = Modifier
                 .padding(top = 22.dp)
                 .fillMaxWidth()
-                .height(68.dp)
+                .heightIn(min = 68.dp)
+                .graphicsLayer { alpha = barDimAlpha }
                 .testTag("idle_bottom_hud")
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp),
+                    .padding(horizontal = barHorizontalPadding, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BottomBarIconItem(
@@ -1609,7 +1714,7 @@ internal fun IdleBottomHud(
                 )
 
                 // Cradle gap reserved under the centered M3 FloatingActionButton
-                Spacer(modifier = Modifier.width(76.dp))
+                Spacer(modifier = Modifier.width(cradleWidth))
 
                 BottomBarIconItem(
                     icon = Icons.Default.MyLocation,
@@ -1772,16 +1877,17 @@ private fun BottomBarIconItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
-            .height(56.dp)
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .padding(horizontal = 2.dp, vertical = 4.dp)
             .testTag(testTag)
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .width(52.dp)
+                .widthIn(min = 38.dp, max = 52.dp)
+                .fillMaxWidth(0.85f)
                 .height(28.dp)
                 .clip(CircleShape)
                 .background(indicatorColor)
@@ -1798,12 +1904,13 @@ private fun BottomBarIconItem(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontFamily = InterFamily,
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
                 lineHeight = 12.sp,
                 fontWeight = FontWeight.SemiBold
             ),
             color = labelColor,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
     }
@@ -1839,8 +1946,9 @@ private fun FlatSpeedDialTile(
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        tonalElevation = 5.dp,
-        shadowElevation = if (isHovered || isPressed) 8.dp else 5.dp,
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        tonalElevation = 6.dp,
+        shadowElevation = if (isHovered || isPressed) 12.dp else 9.dp,
         modifier = modifier
             .graphicsLayer {
                 scaleX = scale
