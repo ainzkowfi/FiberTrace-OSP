@@ -5,6 +5,8 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -440,6 +442,87 @@ object GeoMath {
             }
         }
         return accepted
+    }
+
+    data class GeoBoundingBox(
+        val north: Double,
+        val south: Double,
+        val east: Double,
+        val west: Double,
+        val centerLat: Double,
+        val centerLng: Double,
+        val estimatedZoom: Double
+    )
+
+    fun computeBoundsForPoints(
+        points: List<LatLngPoint>,
+        paddingFraction: Double = 0.18,
+        minHalfSpanDeg: Double = 0.004,
+        minZoom: Double = 5.0,
+        maxZoom: Double = 16.5
+    ): GeoBoundingBox? {
+        if (points.isEmpty()) return null
+        var minLat = Double.POSITIVE_INFINITY
+        var maxLat = Double.NEGATIVE_INFINITY
+        var minLng = Double.POSITIVE_INFINITY
+        var maxLng = Double.NEGATIVE_INFINITY
+        for (pt in points) {
+            if (pt.latitude < minLat) minLat = pt.latitude
+            if (pt.latitude > maxLat) maxLat = pt.latitude
+            if (pt.longitude < minLng) minLng = pt.longitude
+            if (pt.longitude > maxLng) maxLng = pt.longitude
+        }
+        val centerLat = (minLat + maxLat) / 2.0
+        val centerLng = (minLng + maxLng) / 2.0
+        val rawLatSpan = (maxLat - minLat).coerceAtLeast(0.0)
+        val rawLngSpan = (maxLng - minLng).coerceAtLeast(0.0)
+        val halfLat = maxOf(rawLatSpan * (0.5 + paddingFraction), minHalfSpanDeg)
+        val halfLng = maxOf(rawLngSpan * (0.5 + paddingFraction), minHalfSpanDeg)
+
+        val south = (centerLat - halfLat).coerceIn(-85.0, 85.0)
+        val north = (centerLat + halfLat).coerceIn(-85.0, 85.0)
+        val west = (centerLng - halfLng).coerceIn(-180.0, 180.0)
+        val east = (centerLng + halfLng).coerceIn(-180.0, 180.0)
+
+        val safeLatSpan = (north - south).coerceAtLeast(0.001)
+        val safeLngSpan = (east - west).coerceAtLeast(0.001)
+        val ln2 = ln(2.0)
+        val zoomLng = ln(360.0 * 1.4 / safeLngSpan) / ln2
+        val zoomLat = ln(180.0 * 1.4 / safeLatSpan) / ln2
+        val estZoom = minOf(zoomLng, zoomLat).coerceIn(minZoom, maxZoom)
+
+        return GeoBoundingBox(
+            north = north,
+            south = south,
+            east = east,
+            west = west,
+            centerLat = centerLat,
+            centerLng = centerLng,
+            estimatedZoom = estZoom
+        )
+    }
+
+    fun estimateBoundsAround(
+        center: LatLngPoint,
+        zoomLevel: Double
+    ): GeoBoundingBox {
+        val safeZoom = zoomLevel.coerceIn(2.0, 20.0)
+        val halfLngSpan = (360.0 * 0.7 / 2.0.pow(safeZoom)).coerceIn(0.002, 12.0)
+        val cosLat = cos(Math.toRadians(center.latitude)).coerceAtLeast(0.2)
+        val halfLatSpan = (halfLngSpan * cosLat).coerceIn(0.002, 12.0)
+        val south = (center.latitude - halfLatSpan).coerceIn(-85.0, 85.0)
+        val north = (center.latitude + halfLatSpan).coerceIn(-85.0, 85.0)
+        val west = (center.longitude - halfLngSpan).coerceIn(-180.0, 180.0)
+        val east = (center.longitude + halfLngSpan).coerceIn(-180.0, 180.0)
+        return GeoBoundingBox(
+            north = north,
+            south = south,
+            east = east,
+            west = west,
+            centerLat = center.latitude,
+            centerLng = center.longitude,
+            estimatedZoom = safeZoom
+        )
     }
 }
 

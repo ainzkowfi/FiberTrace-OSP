@@ -23,8 +23,12 @@ import com.example.data.db.OfflineMapEntry
 import com.example.data.db.OfflineMapSourceType
 import com.example.data.db.PreferencesRepository
 import com.example.data.db.DefaultAgusanDelSurMap
+import com.example.data.db.DefaultPhilippinesMap
+import com.example.data.db.PHILIPPINES_PMTILES_FILENAME
 import com.example.data.db.RepairLogEntity
 import com.example.data.db.RepairType
+import com.example.data.db.ServiceAreaBounds
+import com.example.data.db.ServiceAreaConfig
 import com.example.data.db.UserSettings
 import com.example.geo.CorridorAnalysisResult
 import com.example.geo.CorridorCandidate
@@ -66,6 +70,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 import kotlin.math.abs
 
@@ -301,6 +306,7 @@ data class MainUiState(
     val editingRouteForDialog: FiberRouteWithDetails? = null,
     val showPlantManagerSheet: Boolean = false,
     val showMapSettingsSheet: Boolean = false,
+    val showServiceAreaPrompt: Boolean = false,
     val showOtdrSetupSheet: Boolean = false,
     val repairHistoryRouteUuid: String? = null,
     val pendingPinPlacement: PendingPinPlacement? = null,
@@ -333,12 +339,15 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     private var feedbackCounter = 1L
     private var burstCounter = 1L
     private var lastLoadedMapId: String? = null
+    private var startupServiceAreaHandled = false
 
     @Volatile
     private var latestCameraCenter: LatLngPoint =
         LatLngPoint(DefaultAgusanDelSurMap.centerLat, DefaultAgusanDelSurMap.centerLng)
     @Volatile
     private var latestCameraZoom: Double = 9.5
+    @Volatile
+    private var latestVisibleBounds: ServiceAreaBounds? = null
 
     private fun feedback(message: String, tone: FeedbackTone = FeedbackTone.INFO): StatusFeedback {
         feedbackCounter++
@@ -375,6 +384,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val editingRouteForDialog: FiberRouteWithDetails? = null,
         val showPlantManagerSheet: Boolean = false,
         val showMapSettingsSheet: Boolean = false,
+        val showServiceAreaPrompt: Boolean = false,
         val showOtdrSetupSheet: Boolean = false,
         val repairHistoryRouteUuid: String? = null,
         val pendingPinPlacement: PendingPinPlacement? = null,
@@ -435,6 +445,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             editingRouteForDialog = t.editingRouteForDialog,
             showPlantManagerSheet = t.showPlantManagerSheet,
             showMapSettingsSheet = t.showMapSettingsSheet,
+            showServiceAreaPrompt = t.showServiceAreaPrompt,
             showOtdrSetupSheet = t.showOtdrSetupSheet,
             repairHistoryRouteUuid = t.repairHistoryRouteUuid,
             pendingPinPlacement = t.pendingPinPlacement,
@@ -460,15 +471,31 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             preferencesRepository.settingsFlow.collect { settings ->
                 soundEffects.enabled = settings.soundEffectsEnabled
+                val svcArea = settings.serviceArea
+                val isFirstEmit = !startupServiceAreaHandled
+                if (isFirstEmit) {
+                    startupServiceAreaHandled = true
+                    if (svcArea.isConfigured) {
+                        latestCameraCenter = LatLngPoint(svcArea.centerLat, svcArea.centerLng)
+                        latestCameraZoom = svcArea.zoomLevel
+                        snapCameraToServiceArea(svcArea, animated = false, showToast = false)
+                    } else if (!svcArea.promptDismissed) {
+                        transient.value = transient.value.copy(showServiceAreaPrompt = true)
+                    }
+                }
                 val activeMap = settings.activeMap
                 if (activeMap.id != lastLoadedMapId) {
                     lastLoadedMapId = activeMap.id
+                    val targetLat = if (isFirstEmit && svcArea.isConfigured) svcArea.centerLat else settings.lastCenterLat
+                    val targetLng = if (isFirstEmit && svcArea.isConfigured) svcArea.centerLng else settings.lastCenterLng
+                    val targetZoom = if (isFirstEmit && svcArea.isConfigured) svcArea.zoomLevel else settings.lastZoom
                     mountOfflineMap(
                         entry = activeMap,
                         moveCameraToBounds = false,
-                        savedLat = settings.lastCenterLat,
-                        savedLng = settings.lastCenterLng,
-                        savedZoom = settings.lastZoom
+                        savedLat = targetLat,
+                        savedLng = targetLng,
+                        savedZoom = targetZoom,
+                        serviceAreaForStartup = if (isFirstEmit) svcArea else null
                     )
                 }
             }
@@ -535,6 +562,72 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    fun installPhilippinesMapFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            var persistedUriOk = false
+            try {
+                ctx.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+                persistedUriOk = true
+            } catch (_: SecurityException) {
+                persistedUriOk = false
+            }
+
+            runCatching {
+                val entry: OfflineMapEntry
+                if (persistedUriOk) {
+                    val meta = pmtilesServer.inspectUri(uri)
+                    entry = DefaultPhilippinesMap.copy(
+                        sourceType = OfflineMapSourceType.SAF_URI,
+                        uriOrAssetPath = uri.toString(),
+                        fileSizeBytes = meta.fileSizeBytes,
+                        centerLat = meta.centerLat,
+                        centerLng = meta.centerLng,
+                        centerZoom = meta.centerZoom.coerceIn(5, 8)
+                    )
+                } else {
+                    transient.value = transient.value.copy(
+                        statusFeedback = feedback("Copying philippines.pmtiles to offline storage...", FeedbackTone.INFO)
+                    )
+                    val copiedFile = pmtilesServer.copyUriToLocalFile(uri, PHILIPPINES_PMTILES_FILENAME)
+                    val meta = pmtilesServer.inspectUri(uri)
+                    entry = DefaultPhilippinesMap.copy(
+                        sourceType = OfflineMapSourceType.LOCAL_FILE,
+                        uriOrAssetPath = copiedFile.absolutePath,
+                        fileSizeBytes = copiedFile.length(),
+                        centerLat = meta.centerLat,
+                        centerLng = meta.centerLng,
+                        centerZoom = meta.centerZoom.coerceIn(5, 8)
+                    )
+                }
+
+                lastLoadedMapId = entry.id
+                preferencesRepository.installOrActivatePhilippinesMap(entry)
+                val svcArea = uiState.value.settings.serviceArea
+                mountOfflineMap(
+                    entry = entry,
+                    moveCameraToBounds = !svcArea.isConfigured,
+                    savedLat = if (svcArea.isConfigured) svcArea.centerLat else entry.centerLat,
+                    savedLng = if (svcArea.isConfigured) svcArea.centerLng else entry.centerLng,
+                    savedZoom = if (svcArea.isConfigured) svcArea.zoomLevel else entry.centerZoom.toDouble(),
+                    serviceAreaForStartup = svcArea.takeIf { it.isConfigured }
+                )
+                soundEffects.play(SoundCue.SUCCESS_SAVE)
+            }.onFailure { err ->
+                soundEffects.play(SoundCue.ERROR_ALERT)
+                transient.value = transient.value.copy(
+                    statusFeedback = feedback(
+                        "Failed to load philippines.pmtiles: ${err.message ?: "Invalid file"}",
+                        FeedbackTone.ERROR
+                    )
+                )
+            }
+        }
+    }
+
     fun selectOfflineMap(entry: OfflineMapEntry) {
         viewModelScope.launch {
             soundEffects.play(SoundCue.TAP_TICK)
@@ -571,26 +664,44 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         moveCameraToBounds: Boolean,
         savedLat: Double = latestCameraCenter.latitude,
         savedLng: Double = latestCameraCenter.longitude,
-        savedZoom: Double = latestCameraZoom
+        savedZoom: Double = latestCameraZoom,
+        serviceAreaForStartup: ServiceAreaConfig? = null
     ) {
         runCatching {
             val routeToken = "${entry.id}_${System.currentTimeMillis()}.pmtiles"
             val meta = when (entry.sourceType) {
                 OfflineMapSourceType.ASSET -> pmtilesServer.startWithAsset(entry.uriOrAssetPath, routeToken)
+                OfflineMapSourceType.LOCAL_FILE -> pmtilesServer.startWithLocalFile(File(entry.uriOrAssetPath), routeToken)
                 OfflineMapSourceType.SAF_URI -> pmtilesServer.startWithUri(Uri.parse(entry.uriOrAssetPath), routeToken)
             }
             val httpUrl = pmtilesServer.getActivePmtilesUrl()
             val tilesUrl = pmtilesServer.getTilesUrlTemplate()
             val glyphsUrl = pmtilesServer.getGlyphsUrlTemplate()
             val bounds = meta.toViewportBounds()
+
+            val snapToServiceArea = !moveCameraToBounds &&
+                serviceAreaForStartup?.isConfigured == true &&
+                bounds.contains(serviceAreaForStartup.centerLat, serviceAreaForStartup.centerLng)
+
             val zoomOutOfRange = savedZoom < bounds.minZoom || savedZoom > bounds.maxZoom
-            val shouldRecenter = moveCameraToBounds || !bounds.contains(savedLat, savedLng)
-            val resolvedLat = if (shouldRecenter) meta.centerLat.coerceIn(bounds.minLat, bounds.maxLat) else savedLat.coerceIn(bounds.minLat, bounds.maxLat)
-            val resolvedLng = if (shouldRecenter) meta.centerLng.coerceIn(bounds.minLng, bounds.maxLng) else savedLng.coerceIn(bounds.minLng, bounds.maxLng)
-            val resolvedZoom = if (shouldRecenter) {
-                meta.centerZoom.toDouble().coerceAtLeast(bounds.minZoom.coerceAtLeast(9.0)).coerceAtMost(bounds.maxZoom)
-            } else {
-                savedZoom.coerceIn(bounds.minZoom, bounds.maxZoom)
+            val shouldRecenter = moveCameraToBounds || snapToServiceArea || !bounds.contains(savedLat, savedLng)
+            val resolvedLat = when {
+                snapToServiceArea -> serviceAreaForStartup!!.centerLat.coerceIn(bounds.minLat, bounds.maxLat)
+                shouldRecenter -> meta.centerLat.coerceIn(bounds.minLat, bounds.maxLat)
+                else -> savedLat.coerceIn(bounds.minLat, bounds.maxLat)
+            }
+            val resolvedLng = when {
+                snapToServiceArea -> serviceAreaForStartup!!.centerLng.coerceIn(bounds.minLng, bounds.maxLng)
+                shouldRecenter -> meta.centerLng.coerceIn(bounds.minLng, bounds.maxLng)
+                else -> savedLng.coerceIn(bounds.minLng, bounds.maxLng)
+            }
+            val resolvedZoom = when {
+                snapToServiceArea -> serviceAreaForStartup!!.zoomLevel.coerceIn(bounds.minZoom, bounds.maxZoom)
+                shouldRecenter -> {
+                    val defaultMinCenterZoom = if (bounds.minZoom <= 5.5) 5.5 else 9.0
+                    meta.centerZoom.toDouble().coerceAtLeast(maxOf(bounds.minZoom, defaultMinCenterZoom)).coerceAtMost(bounds.maxZoom)
+                }
+                else -> savedZoom.coerceIn(bounds.minZoom, bounds.maxZoom)
             }
 
             latestCameraCenter = LatLngPoint(resolvedLat, resolvedLng)
@@ -606,12 +717,14 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 cameraZoom = resolvedZoom,
                 statusFeedback = feedback("Loaded map: ${entry.name}", FeedbackTone.SUCCESS)
             )
-            if ((shouldRecenter || zoomOutOfRange) && abs(resolvedLat) > 0.001 && abs(resolvedLng) > 0.001) {
+            if (snapToServiceArea && serviceAreaForStartup != null) {
+                snapCameraToServiceArea(serviceAreaForStartup, animated = false, showToast = false)
+            } else if ((shouldRecenter || zoomOutOfRange) && abs(resolvedLat) > 0.001 && abs(resolvedLng) > 0.001) {
                 issueCameraMove(resolvedLat, resolvedLng, resolvedZoom)
                 preferencesRepository.setLastCamera(resolvedLat, resolvedLng, resolvedZoom)
             }
         }.onFailure { err ->
-            if (entry.sourceType != OfflineMapSourceType.ASSET && entry.id != DefaultAgusanDelSurMap.id) {
+            if (entry.id != DefaultAgusanDelSurMap.id) {
                 lastLoadedMapId = DefaultAgusanDelSurMap.id
                 preferencesRepository.setActiveMap(DefaultAgusanDelSurMap.id)
                 mountOfflineMap(
@@ -667,12 +780,210 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         latestCameraZoom = zoom
     }
 
+    fun onCameraBoundsChanged(bounds: ServiceAreaBounds) {
+        if (bounds.isValid) {
+            latestVisibleBounds = bounds
+        }
+    }
+
     fun onCameraCenterChanged(center: LatLngPoint, zoom: Double) {
         latestCameraCenter = center
         latestCameraZoom = zoom
         transient.value = transient.value.copy(cameraCenter = center, cameraZoom = zoom)
         viewModelScope.launch {
             preferencesRepository.setLastCamera(center.latitude, center.longitude, zoom)
+        }
+    }
+
+    // --- Home Service Area Configuration & Snap ---
+
+    fun saveServiceAreaFromCurrentView(areaNameInput: String) {
+        val center = latestCameraCenter
+        val zoom = latestCameraZoom.coerceIn(5.0, 20.0)
+        val bounds = latestVisibleBounds ?: GeoMath.estimateBoundsAround(center, zoom).let {
+            ServiceAreaBounds(it.north, it.south, it.east, it.west)
+        }
+        val currentOutline = uiState.value.settings.serviceArea.showBoundaryOutline
+        val cleanName = areaNameInput.trim().ifEmpty { "My Service Area" }
+        val config = ServiceAreaConfig(
+            isConfigured = true,
+            areaName = cleanName,
+            centerLat = center.latitude,
+            centerLng = center.longitude,
+            zoomLevel = zoom,
+            bounds = bounds,
+            showBoundaryOutline = currentOutline,
+            promptDismissed = true
+        )
+        viewModelScope.launch {
+            preferencesRepository.saveServiceArea(config)
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
+            transient.value = transient.value.copy(
+                showServiceAreaPrompt = false,
+                statusFeedback = feedback("Home Service Area set: $cleanName", FeedbackTone.SUCCESS),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
+            )
+        }
+    }
+
+    fun saveServiceAreaAutoFitRoutes(areaNameInput: String) {
+        val routePoints = uiState.value.routes.flatMap { details ->
+            details.vertices.map { LatLngPoint(it.latitude, it.longitude) }
+        }
+        if (routePoints.isEmpty()) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback(
+                    "No saved fiber routes found yet — pan map or draw a route first",
+                    FeedbackTone.WARNING
+                )
+            )
+            return
+        }
+        val box = GeoMath.computeBoundsForPoints(
+            points = routePoints,
+            paddingFraction = 0.18,
+            minHalfSpanDeg = 0.004,
+            minZoom = uiState.value.viewportBounds.minZoom,
+            maxZoom = 16.5
+        ) ?: return
+        val currentOutline = uiState.value.settings.serviceArea.showBoundaryOutline
+        val cleanName = areaNameInput.trim().ifEmpty { "My Service Area" }
+        val config = ServiceAreaConfig(
+            isConfigured = true,
+            areaName = cleanName,
+            centerLat = box.centerLat,
+            centerLng = box.centerLng,
+            zoomLevel = box.estimatedZoom,
+            bounds = ServiceAreaBounds(
+                north = box.north,
+                south = box.south,
+                east = box.east,
+                west = box.west
+            ),
+            showBoundaryOutline = currentOutline,
+            promptDismissed = true
+        )
+        viewModelScope.launch {
+            preferencesRepository.saveServiceArea(config)
+            preferencesRepository.setLastCamera(config.centerLat, config.centerLng, config.zoomLevel)
+            snapCameraToServiceArea(config, animated = true, showToast = false)
+            soundEffects.play(SoundCue.SUCCESS_SAVE)
+            transient.value = transient.value.copy(
+                showServiceAreaPrompt = false,
+                statusFeedback = feedback(
+                    "Home Service Area fitted to ${uiState.value.routes.size} routes: $cleanName",
+                    FeedbackTone.SUCCESS
+                ),
+                visualBurst = nextBurst(FeedbackTone.SUCCESS)
+            )
+        }
+    }
+
+    fun saveServiceAreaFromGps(areaNameInput: String) {
+        resolveGpsAndSnap(autoZoom = 15.0) { pt, _ ->
+            val box = GeoMath.estimateBoundsAround(pt, zoomLevel = 15.0)
+            val currentOutline = uiState.value.settings.serviceArea.showBoundaryOutline
+            val cleanName = areaNameInput.trim().ifEmpty { "My Service Area" }
+            val config = ServiceAreaConfig(
+                isConfigured = true,
+                areaName = cleanName,
+                centerLat = pt.latitude,
+                centerLng = pt.longitude,
+                zoomLevel = 15.0,
+                bounds = ServiceAreaBounds(
+                    north = box.north,
+                    south = box.south,
+                    east = box.east,
+                    west = box.west
+                ),
+                showBoundaryOutline = currentOutline,
+                promptDismissed = true
+            )
+            viewModelScope.launch {
+                preferencesRepository.saveServiceArea(config)
+                preferencesRepository.setLastCamera(config.centerLat, config.centerLng, config.zoomLevel)
+                soundEffects.play(SoundCue.SUCCESS_SAVE)
+                transient.value = transient.value.copy(
+                    showServiceAreaPrompt = false,
+                    statusFeedback = feedback(
+                        "Home Service Area centered on GPS (z15): $cleanName",
+                        FeedbackTone.SUCCESS
+                    ),
+                    visualBurst = nextBurst(FeedbackTone.SUCCESS)
+                )
+            }
+        }
+    }
+
+    fun snapToHomeServiceArea() {
+        val svcArea = uiState.value.settings.serviceArea
+        if (!svcArea.isConfigured) {
+            soundEffects.play(SoundCue.TAP_TICK)
+            transient.value = transient.value.copy(
+                showServiceAreaPrompt = true,
+                statusFeedback = feedback("Set up your Home Service Area first", FeedbackTone.INFO)
+            )
+            return
+        }
+        snapCameraToServiceArea(svcArea, animated = true, showToast = true)
+    }
+
+    fun setServiceAreaBoundaryVisible(visible: Boolean) {
+        soundEffects.play(SoundCue.TAP_TICK)
+        viewModelScope.launch {
+            preferencesRepository.setServiceAreaOutlineVisible(visible)
+        }
+    }
+
+    fun setServiceAreaName(name: String) {
+        viewModelScope.launch {
+            preferencesRepository.setServiceAreaName(name)
+        }
+    }
+
+    fun dismissServiceAreaPrompt() {
+        viewModelScope.launch {
+            preferencesRepository.dismissServiceAreaPrompt()
+            transient.value = transient.value.copy(showServiceAreaPrompt = false)
+        }
+    }
+
+    fun clearServiceArea() {
+        soundEffects.play(SoundCue.DELETE_CONFIRMED)
+        viewModelScope.launch {
+            preferencesRepository.clearServiceArea()
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Cleared Home Service Area", FeedbackTone.DELETE)
+            )
+        }
+    }
+
+    private fun snapCameraToServiceArea(
+        config: ServiceAreaConfig,
+        animated: Boolean,
+        showToast: Boolean
+    ) {
+        cameraCmdCounter++
+        transient.value = transient.value.copy(
+            cameraCenter = LatLngPoint(config.centerLat, config.centerLng),
+            cameraZoom = config.zoomLevel,
+            cameraCommand = MapCameraCommand(
+                id = cameraCmdCounter,
+                latitude = config.centerLat,
+                longitude = config.centerLng,
+                zoom = config.zoomLevel,
+                fitBounds = config.bounds.takeIf { it.isValid },
+                animated = animated
+            ),
+            statusFeedback = if (showToast) {
+                feedback("Snapped to ${config.areaName}", FeedbackTone.INFO)
+            } else {
+                transient.value.statusFeedback
+            }
+        )
+        if (animated) {
+            soundEffects.play(SoundCue.TAP_TICK)
         }
     }
 

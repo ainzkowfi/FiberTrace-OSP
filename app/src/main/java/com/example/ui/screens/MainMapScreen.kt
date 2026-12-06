@@ -73,11 +73,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Loop
@@ -93,13 +95,16 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -133,6 +138,7 @@ import com.example.data.db.FiberRouteWithDetails
 import com.example.data.db.MapStyleMode
 import com.example.data.db.RepairLogEntity
 import com.example.data.db.RepairType
+import com.example.data.db.ServiceAreaBounds
 import com.example.geo.GeoMath
 import com.example.geo.LatLngPoint
 import com.example.map.MapLibreCanvas
@@ -201,6 +207,7 @@ fun MainMapScreen(
     state: MainUiState,
     toastEvents: Flow<String> = emptyFlow(),
     onImportPmtilesUri: (Uri) -> Unit,
+    onInstallPhilippinesPmtilesUri: (Uri) -> Unit = {},
     onSelectOfflineMap: (com.example.data.db.OfflineMapEntry) -> Unit,
     onDeleteOfflineMap: (com.example.data.db.OfflineMapEntry) -> Unit,
     onSetStyleMode: (MapStyleMode) -> Unit,
@@ -209,6 +216,15 @@ fun MainMapScreen(
     onSetTechName: (String) -> Unit,
     onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
     onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> },
+    onCameraBoundsChanged: (ServiceAreaBounds) -> Unit = {},
+    onSnapToHomeServiceArea: () -> Unit = {},
+    onUseCurrentViewServiceArea: (String) -> Unit = {},
+    onAutoFitRoutesServiceArea: (String) -> Unit = {},
+    onUseGpsServiceArea: (String) -> Unit = {},
+    onSaveServiceAreaName: (String) -> Unit = {},
+    onToggleServiceAreaOutline: (Boolean) -> Unit = {},
+    onDismissServiceAreaPrompt: () -> Unit = {},
+    onClearServiceArea: () -> Unit = {},
     onMapTap: (LatLngPoint, android.graphics.PointF, ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)?) -> Unit,
     onCenterGps: () -> Unit,
     onOpenRouteSetup: () -> Unit,
@@ -344,6 +360,12 @@ fun MainMapScreen(
         if (uri != null) onImportPmtilesUri(uri)
     }
 
+    val philippinesPmtilesPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onInstallPhilippinesPmtilesUri(uri)
+    }
+
     val wispExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -459,7 +481,8 @@ fun MainMapScreen(
         otdrFaultPoint,
         otdrSuspectIds,
         state.gpsTelemetry,
-        showGrid
+        showGrid,
+        state.settings.serviceArea
     ) {
         MapRenderData(
             routes = state.routes,
@@ -480,7 +503,8 @@ fun MainMapScreen(
             otdrFaultPoint = otdrFaultPoint,
             otdrSuspectRepairUuids = otdrSuspectIds,
             gpsTelemetry = state.gpsTelemetry,
-            showOfflineGrid = showGrid
+            showOfflineGrid = showGrid,
+            serviceAreaConfig = state.settings.serviceArea
         )
     }
 
@@ -521,7 +545,8 @@ fun MainMapScreen(
             onEditVertexDragMove = onPreviewDragEditVertex,
             onEditVertexDragEnd = onFinishDragEditVertex,
             onCameraCenterChanged = onCameraCenterChanged,
-            onCameraMoving = onCameraMoving
+            onCameraMoving = onCameraMoving,
+            onCameraBoundsChanged = onCameraBoundsChanged
         )
 
         // Animated Spatial Burst Ring when dropping dots, snapping fiber, or deleting
@@ -812,6 +837,65 @@ fun MainMapScreen(
                                 fabExpanded = false
                                 onStartAddPin(com.example.data.db.AssetType.NAP)
                             }
+                        )
+                    }
+                }
+            }
+
+            // Floating Quick Home Service Area Icon Button positioned near GPS Center control
+            val showHomeQuickButton = state.mode == MapInteractionMode.IDLE &&
+                state.selectedRouteUuid == null &&
+                state.selectedPin == null &&
+                state.selectedRepair == null &&
+                !fabExpanded
+            AnimatedVisibility(
+                visible = showHomeQuickButton,
+                enter = scaleIn(spring(dampingRatio = 0.72f)) + fadeIn(tween(180)),
+                exit = scaleOut(tween(120)) + fadeOut(tween(120)),
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                val hasHomeArea = state.settings.serviceArea.isConfigured
+                Surface(
+                    shape = CircleShape,
+                    color = if (hasHomeArea) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    contentColor = if (hasHomeArea) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    border = BorderStroke(
+                        0.8.dp,
+                        if (hasHomeArea) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                        }
+                    ),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSnapToHomeServiceArea()
+                        }
+                        .testTag("home_service_area_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Home,
+                            contentDescription = if (hasHomeArea) {
+                                "Snap to ${state.settings.serviceArea.areaName}"
+                            } else {
+                                "Set Home Service Area"
+                            },
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
@@ -1229,8 +1313,16 @@ fun MainMapScreen(
             availableUpdate = state.availableUpdate,
             onDismiss = { onSetShowMapSettings(false) },
             onPickPmtilesClick = { pmtilesPicker.launch(arrayOf("*/*")) },
+            onInstallPhilippinesPmtilesClick = { philippinesPmtilesPicker.launch(arrayOf("*/*")) },
             onSelectMap = onSelectOfflineMap,
             onDeleteMap = onDeleteOfflineMap,
+            onUseCurrentViewServiceArea = onUseCurrentViewServiceArea,
+            onAutoFitRoutesServiceArea = onAutoFitRoutesServiceArea,
+            onUseGpsServiceArea = onUseGpsServiceArea,
+            onSnapToServiceArea = onSnapToHomeServiceArea,
+            onSaveServiceAreaName = onSaveServiceAreaName,
+            onToggleServiceAreaOutline = onToggleServiceAreaOutline,
+            onClearServiceArea = onClearServiceArea,
             onStyleModeChange = onSetStyleMode,
             onLabelDensityChange = onSetLabelDensity,
             onSoundEffectsChange = onSetSoundEffectsEnabled,
@@ -1252,6 +1344,21 @@ fun MainMapScreen(
             onImportSyncFileClick = {
                 wispImportLauncher.launch(arrayOf("*/*"))
             }
+        )
+    }
+
+    if (state.showServiceAreaPrompt && !state.showMapSettingsSheet && state.mode == MapInteractionMode.IDLE) {
+        ServiceAreaSetupPromptDialog(
+            initialName = state.settings.serviceArea.areaName,
+            hasSavedRoutes = state.routes.isNotEmpty(),
+            onUseCurrentView = onUseCurrentViewServiceArea,
+            onAutoFitRoutes = onAutoFitRoutesServiceArea,
+            onUseGpsLocation = onUseGpsServiceArea,
+            onOpenSettings = {
+                onDismissServiceAreaPrompt()
+                onSetShowMapSettings(true)
+            },
+            onDismiss = onDismissServiceAreaPrompt
         )
     }
 
@@ -2124,4 +2231,121 @@ private fun FlatSpeedDialTile(
             )
         }
     }
+}
+
+@Composable
+private fun ServiceAreaSetupPromptDialog(
+    initialName: String,
+    hasSavedRoutes: Boolean,
+    onUseCurrentView: (String) -> Unit,
+    onAutoFitRoutes: (String) -> Unit,
+    onUseGpsLocation: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var areaName by remember(initialName) {
+        mutableStateOf(if (initialName == "My Service Area") "" else initialName)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        icon = {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        },
+        title = { Text("Set Home Service Area") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "Choose your team's operating zone so FiberTrace-OSP snaps straight to your coverage area on launch instead of zooming out across the entire Philippines.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = areaName,
+                    onValueChange = { areaName = it },
+                    label = { Text("Service Area Name") },
+                    placeholder = { Text("e.g. Trento Service Area") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("prompt_service_area_name_input")
+                )
+                FilledTonalButton(
+                    onClick = { onUseCurrentView(areaName) },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("prompt_use_current_view_button")
+                ) {
+                    Icon(Icons.Default.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Use Current Map View", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = { onAutoFitRoutes(areaName) },
+                    enabled = hasSavedRoutes,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("prompt_autofit_routes_button")
+                ) {
+                    Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (hasSavedRoutes) "Auto-Fit My Fiber Routes" else "Auto-Fit Routes (Draw First)",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onUseGpsLocation(areaName) },
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("prompt_use_gps_button")
+                ) {
+                    Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Use Current GPS Location", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("prompt_open_settings_button")
+            ) {
+                Text("Settings")
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("prompt_dismiss_service_area_button")
+            ) {
+                Text("Later")
+            }
+        },
+        modifier = Modifier.testTag("service_area_setup_prompt_dialog")
+    )
 }

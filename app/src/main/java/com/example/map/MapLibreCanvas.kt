@@ -25,6 +25,8 @@ import com.example.data.db.LabelDensity
 import com.example.data.db.MapStyleMode
 import com.example.data.db.RepairLogEntity
 import com.example.data.db.RepairType
+import com.example.data.db.ServiceAreaBounds
+import com.example.data.db.ServiceAreaConfig
 import com.example.geo.CorridorAnalysisResult
 import com.example.geo.GeoMath
 import com.example.geo.LatLngPoint
@@ -40,6 +42,7 @@ import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.TransitionOptions
@@ -48,6 +51,8 @@ import org.maplibre.android.style.layers.PropertyFactory.circleOpacity
 import org.maplibre.android.style.layers.PropertyFactory.circleRadius
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.fillColor
+import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
@@ -72,6 +77,7 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.MultiLineString
 import org.maplibre.geojson.Point
+import org.maplibre.geojson.Polygon
 import kotlin.math.floor
 import kotlin.math.hypot
 
@@ -80,7 +86,9 @@ data class MapCameraCommand(
     val latitude: Double? = null,
     val longitude: Double? = null,
     val zoom: Double? = null,
-    val zoomDelta: Double? = null
+    val zoomDelta: Double? = null,
+    val fitBounds: ServiceAreaBounds? = null,
+    val animated: Boolean = true
 )
 
 data class MapRenderData(
@@ -102,12 +110,19 @@ data class MapRenderData(
     val otdrFaultPoint: LatLngPoint?,
     val otdrSuspectRepairUuids: Set<String>,
     val gpsTelemetry: GpsTelemetry,
-    val showOfflineGrid: Boolean
+    val showOfflineGrid: Boolean,
+    val serviceAreaConfig: ServiceAreaConfig? = null
 )
 
 private object LayerIds {
     const val SRC_GRID = "ft-src-grid"
     const val LYR_GRID = "ft-lyr-grid"
+
+    const val SRC_SERVICE_AREA_FILL = "ft-src-service-area-fill"
+    const val LYR_SERVICE_AREA_FILL = "ft-lyr-service-area-fill"
+    const val SRC_SERVICE_AREA_LINE = "ft-src-service-area-line"
+    const val LYR_SERVICE_AREA_LINE = "ft-lyr-service-area-line"
+    const val LYR_SERVICE_AREA_LABEL = "ft-lyr-service-area-label"
 
     const val SRC_SOLO_CASING = "ft-src-solo-casing"
     const val LYR_SOLO_CASING = "ft-lyr-solo-casing"
@@ -200,7 +215,8 @@ fun MapLibreCanvas(
     onEditVertexDragMove: (LatLngPoint) -> Unit = {},
     onEditVertexDragEnd: (Boolean) -> Unit = {},
     onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
-    onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> }
+    onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> },
+    onCameraBoundsChanged: (ServiceAreaBounds) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -218,6 +234,7 @@ fun MapLibreCanvas(
     val latestOnEditVertexDragEnd by rememberUpdatedState(onEditVertexDragEnd)
     val latestOnCameraChanged by rememberUpdatedState(onCameraCenterChanged)
     val latestOnCameraMoving by rememberUpdatedState(onCameraMoving)
+    val latestOnCameraBoundsChanged by rememberUpdatedState(onCameraBoundsChanged)
     val latestRenderData by rememberUpdatedState(renderData)
     val latestPulseProgress by rememberUpdatedState(pulseProgress)
     val latestViewportBounds by rememberUpdatedState(viewportBounds)
@@ -452,15 +469,42 @@ fun MapLibreCanvas(
         updatePulseLayers(style, pulseProgress, renderData)
     }
 
-    // Execute explicit camera move commands (center on GPS, PMTiles file bounds, OTDR fault, or +/- zoom)
+    // Execute explicit camera move commands (Service Area snap, GPS, PMTiles file bounds, OTDR fault, or +/- zoom)
     LaunchedEffect(mapInstance, cameraCommand?.id) {
         val cmd = cameraCommand ?: return@LaunchedEffect
         val map = mapInstance ?: return@LaunchedEffect
-        val minZ = latestViewportBounds?.minZoom ?: 8.3
+        val minZ = latestViewportBounds?.minZoom ?: 5.0
         val maxZ = latestViewportBounds?.maxZoom ?: 20.0
         if (cmd.zoomDelta != null) {
             val targetZoom = (map.cameraPosition.zoom + cmd.zoomDelta).coerceIn(minZ, maxZ)
             map.animateCamera(CameraUpdateFactory.zoomTo(targetZoom), 220)
+        } else if (cmd.fitBounds != null && cmd.fitBounds.isValid) {
+            val b = cmd.fitBounds
+            val vp = latestViewportBounds
+            val safeSouth = vp?.let { b.south.coerceIn(it.minLat, it.maxLat) } ?: b.south
+            val safeNorth = vp?.let { b.north.coerceIn(it.minLat, it.maxLat) } ?: b.north
+            val safeWest = vp?.let { b.west.coerceIn(it.minLng, it.maxLng) } ?: b.west
+            val safeEast = vp?.let { b.east.coerceIn(it.minLng, it.maxLng) } ?: b.east
+            val canFitBounds = mapView.width > 0 && mapView.height > 0 &&
+                (safeNorth - safeSouth) > 0.0005 && (safeEast - safeWest) > 0.0005
+            val update = if (canFitBounds) {
+                val latLngBounds = LatLngBounds.Builder()
+                    .include(LatLng(safeSouth, safeWest))
+                    .include(LatLng(safeNorth, safeEast))
+                    .build()
+                val padPx = (24f * context.resources.displayMetrics.density).toInt()
+                CameraUpdateFactory.newLatLngBounds(latLngBounds, padPx)
+            } else {
+                val cLat = cmd.latitude ?: b.centerLat()
+                val cLng = cmd.longitude ?: b.centerLng()
+                val targetZoom = (cmd.zoom ?: 13.5).coerceIn(minZ, maxZ)
+                CameraUpdateFactory.newLatLngZoom(LatLng(cLat, cLng), targetZoom)
+            }
+            if (cmd.animated) {
+                map.animateCamera(update, 450)
+            } else {
+                map.moveCamera(update)
+            }
         } else if (cmd.latitude != null && cmd.longitude != null) {
             val clampedLat = latestViewportBounds?.let { cmd.latitude.coerceIn(it.minLat, it.maxLat) } ?: cmd.latitude
             val clampedLng = latestViewportBounds?.let { cmd.longitude.coerceIn(it.minLng, it.maxLng) } ?: cmd.longitude
@@ -471,7 +515,11 @@ fun MapLibreCanvas(
             } else {
                 CameraUpdateFactory.newLatLng(target)
             }
-            map.animateCamera(update, 450)
+            if (cmd.animated) {
+                map.animateCamera(update, 450)
+            } else {
+                map.moveCamera(update)
+            }
         }
     }
 
@@ -497,7 +545,7 @@ fun MapLibreCanvas(
                         vScroll = event.getAxisValue(android.view.MotionEvent.AXIS_SCROLL)
                     }
                     if (vScroll != 0f) {
-                        val minZ = latestViewportBounds?.minZoom ?: 8.3
+                        val minZ = latestViewportBounds?.minZoom ?: 5.0
                         val maxZ = latestViewportBounds?.maxZoom ?: 20.0
                         val currentZoom = map.cameraPosition.zoom
                         val delta = (vScroll * 0.75).coerceIn(-2.0, 2.0)
@@ -612,7 +660,7 @@ fun MapLibreCanvas(
 
             mapView.getMapAsync { map ->
                 val bounds = latestViewportBounds
-                val minZ = bounds?.minZoom ?: 8.3
+                val minZ = bounds?.minZoom ?: 5.0
                 val maxZ = bounds?.maxZoom ?: 20.0
                 map.uiSettings.apply {
                     isAttributionEnabled = false
@@ -700,6 +748,20 @@ fun MapLibreCanvas(
                     val pos = map.cameraPosition
                     val target = pos.target ?: return@addOnCameraIdleListener
                     latestOnCameraChanged(LatLngPoint(target.latitude, target.longitude), pos.zoom)
+                    if (mapView.width > 0 && mapView.height > 0) {
+                        val region = runCatching { map.projection.visibleRegion.latLngBounds }.getOrNull()
+                        if (region != null) {
+                            val visBounds = ServiceAreaBounds(
+                                north = region.latitudeNorth,
+                                south = region.latitudeSouth,
+                                east = region.longitudeEast,
+                                west = region.longitudeWest
+                            )
+                            if (visBounds.isValid && (visBounds.north - visBounds.south) > 0.0001) {
+                                latestOnCameraBoundsChanged(visBounds)
+                            }
+                        }
+                    }
                 }
 
                 if (!lifecycleTracker.isDestroyed) {
@@ -792,6 +854,8 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
 
     listOf(
         LayerIds.SRC_GRID,
+        LayerIds.SRC_SERVICE_AREA_FILL,
+        LayerIds.SRC_SERVICE_AREA_LINE,
         LayerIds.SRC_SOLO_CASING,
         LayerIds.SRC_SOLO_LINES,
         LayerIds.SRC_CORRIDOR_CASING,
@@ -828,6 +892,52 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         } else {
             style.addLayer(gridLayer)
         }
+    }
+
+    if (style.getLayer(LayerIds.LYR_SERVICE_AREA_FILL) == null) {
+        style.addLayer(
+            FillLayer(LayerIds.LYR_SERVICE_AREA_FILL, LayerIds.SRC_SERVICE_AREA_FILL).apply {
+                setProperties(
+                    fillColor(if (isNight) "#38BDF8" else "#0284C7"),
+                    fillOpacity(if (isNight) 0.05f else 0.06f)
+                )
+                fillOpacityTransition = dataFade
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_SERVICE_AREA_LINE) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_SERVICE_AREA_LINE, LayerIds.SRC_SERVICE_AREA_LINE).apply {
+                setProperties(
+                    lineColor(if (isNight) "#38BDF8" else "#0284C7"),
+                    lineWidth(2.0f),
+                    lineOpacity(0.75f),
+                    lineDasharray(arrayOf(4.0f, 3.0f)),
+                    lineCap(Property.LINE_CAP_ROUND),
+                    lineJoin(Property.LINE_JOIN_ROUND)
+                )
+                lineOpacityTransition = dataFade
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_SERVICE_AREA_LABEL) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_SERVICE_AREA_LABEL, LayerIds.SRC_SERVICE_AREA_LINE).apply {
+                setProperties(
+                    textField(Expression.get("areaName")),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(10.5f),
+                    textColor(if (isNight) "#7DD3FC" else "#0369A1"),
+                    textHaloColor(haloColor),
+                    textHaloWidth(1.8f),
+                    textOffset(arrayOf(0f, -1.0f)),
+                    textAllowOverlap(false)
+                )
+                textOpacityTransition = dataFade
+            }
+        )
     }
 
     if (style.getLayer(LayerIds.LYR_SOLO_CASING) == null) {
@@ -1237,6 +1347,35 @@ private fun pushRenderDataToStyle(
     val gridFeatures = if (data.showOfflineGrid) buildLocalGridFeatures(data) else emptyList()
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_GRID)
         ?.setGeoJson(FeatureCollection.fromFeatures(gridFeatures))
+
+    // 1b. Optional Home Service Area boundary outline
+    val svcArea = data.serviceAreaConfig
+    if (svcArea != null && svcArea.isConfigured && svcArea.showBoundaryOutline && svcArea.bounds.isValid) {
+        val b = svcArea.bounds
+        val ring = listOf(
+            Point.fromLngLat(b.west, b.south),
+            Point.fromLngLat(b.west, b.north),
+            Point.fromLngLat(b.east, b.north),
+            Point.fromLngLat(b.east, b.south),
+            Point.fromLngLat(b.west, b.south)
+        )
+        val fillFeature = Feature.fromGeometry(Polygon.fromLngLats(listOf(ring)))
+        val outlineFeature = Feature.fromGeometry(LineString.fromLngLats(ring))
+        val labelFeature = Feature.fromGeometry(
+            Point.fromLngLat(b.centerLng(), b.north)
+        ).apply {
+            addStringProperty("areaName", svcArea.areaName)
+        }
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SERVICE_AREA_FILL)
+            ?.setGeoJson(FeatureCollection.fromFeatures(listOf(fillFeature)))
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SERVICE_AREA_LINE)
+            ?.setGeoJson(FeatureCollection.fromFeatures(listOf(outlineFeature, labelFeature)))
+    } else {
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SERVICE_AREA_FILL)
+            ?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+        style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SERVICE_AREA_LINE)
+            ?.setGeoJson(FeatureCollection.fromFeatures(emptyArray()))
+    }
 
     // 2. Solo fiber segments + highlight casing when selected
     val soloFeatures = mutableListOf<Feature>()

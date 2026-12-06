@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
@@ -43,12 +44,15 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Badge
@@ -69,6 +73,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -101,8 +106,16 @@ fun MapSettingsSheet(
     availableUpdate: AppUpdateInfo? = null,
     onDismiss: () -> Unit,
     onPickPmtilesClick: () -> Unit,
+    onInstallPhilippinesPmtilesClick: () -> Unit = {},
     onSelectMap: (OfflineMapEntry) -> Unit,
     onDeleteMap: (OfflineMapEntry) -> Unit,
+    onUseCurrentViewServiceArea: (String) -> Unit = {},
+    onAutoFitRoutesServiceArea: (String) -> Unit = {},
+    onUseGpsServiceArea: (String) -> Unit = {},
+    onSnapToServiceArea: () -> Unit = {},
+    onSaveServiceAreaName: (String) -> Unit = {},
+    onToggleServiceAreaOutline: (Boolean) -> Unit = {},
+    onClearServiceArea: () -> Unit = {},
     onStyleModeChange: (MapStyleMode) -> Unit,
     onLabelDensityChange: (LabelDensity) -> Unit,
     onSoundEffectsChange: (Boolean) -> Unit,
@@ -117,6 +130,7 @@ fun MapSettingsSheet(
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     var techName by remember(settings.technicianName) { mutableStateOf(settings.technicianName) }
+    var serviceAreaName by remember(settings.serviceArea.areaName) { mutableStateOf(settings.serviceArea.areaName) }
     val canDeleteMaps = settings.offlineMaps.size > 1
 
     ModalBottomSheet(
@@ -308,17 +322,228 @@ fun MapSettingsSheet(
                         }
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onPickPmtilesClick,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("pick_pmtiles_button")
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Import .pmtiles", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onInstallPhilippinesPmtilesClick,
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("install_philippines_pmtiles_button")
+                        ) {
+                            Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (settings.hasNationalPhilippinesMap) "Philippines Map" else "Set PH Map",
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Home Service Area Section Card
+            val svc = settings.serviceArea
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_service_area_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Home,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                "Home Service Area",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (svc.isConfigured) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            }
+                        ) {
+                            Text(
+                                text = if (svc.isConfigured) "Configured" else "Not Set",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (svc.isConfigured) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = if (svc.isConfigured) {
+                            "Startup snaps directly to ${svc.areaName} (${String.format(java.util.Locale.US, "%.4f, %.4f", svc.centerLat, svc.centerLng)} • z${String.format(java.util.Locale.US, "%.1f", svc.zoomLevel)})."
+                        } else {
+                            "Set your team's operating zone so startup snaps directly to your town or barangay instead of all of the Philippines."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedTextField(
+                        value = serviceAreaName,
+                        onValueChange = { serviceAreaName = it },
+                        label = { Text("Service Area Name") },
+                        placeholder = { Text("e.g. Trento Service Area") },
+                        leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
+                        shape = RoundedCornerShape(16.dp),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("service_area_name_input")
+                    )
+
                     FilledTonalButton(
-                        onClick = onPickPmtilesClick,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onUseCurrentViewServiceArea(serviceAreaName)
+                        },
                         shape = CircleShape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .testTag("pick_pmtiles_button")
+                            .testTag("service_area_use_current_view_button")
                     ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null)
+                        Icon(Icons.Default.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Import .pmtiles")
+                        Text("Use Current Map View", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onAutoFitRoutesServiceArea(serviceAreaName)
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("service_area_autofit_routes_button")
+                        ) {
+                            Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Auto-Fit Routes", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onUseGpsServiceArea(serviceAreaName)
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("service_area_use_gps_button")
+                        ) {
+                            Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Use Current GPS", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    if (svc.isConfigured) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    onSaveServiceAreaName(serviceAreaName)
+                                    onSnapToServiceArea()
+                                    onDismiss()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("service_area_snap_now_button")
+                            ) {
+                                Text("Snap to Area Now")
+                            }
+                            TextButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onClearServiceArea()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("service_area_clear_button")
+                            ) {
+                                Text("Clear", color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text("Show Boundary Outline", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Draw dashed zone border on the map",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = svc.showBoundaryOutline,
+                            onCheckedChange = { enabled ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleServiceAreaOutline(enabled)
+                            },
+                            modifier = Modifier.testTag("service_area_outline_switch")
+                        )
                     }
                 }
             }
@@ -482,6 +707,7 @@ fun MapSettingsSheet(
                     Button(
                         onClick = {
                             onSaveTechnicianName(techName)
+                            onSaveServiceAreaName(serviceAreaName)
                             onDismiss()
                         },
                         shape = CircleShape,

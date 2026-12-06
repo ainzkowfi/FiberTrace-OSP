@@ -77,7 +77,11 @@ data class PmTilesMetadata(
         val latOffset = (latSpan * offsetFraction).coerceAtLeast(0.05)
         val lngOffset = (lngSpan * offsetFraction).coerceAtLeast(0.05)
         val isRegionalExtract = latSpan < 3.5 && lngSpan < 3.5
-        val effectiveMinZoom = max(minZoom.toDouble(), if (isRegionalExtract) 8.3 else 5.0)
+        val effectiveMinZoom = if (isRegionalExtract) {
+            max(minZoom.toDouble(), 8.3)
+        } else {
+            max(minZoom.toDouble(), 5.0).coerceAtMost(5.0)
+        }
         return MapViewportBounds(
             minLat = (minLat - latOffset).coerceAtLeast(-85.0),
             minLng = (minLng - lngOffset).coerceAtLeast(-180.0),
@@ -539,19 +543,123 @@ class LocalPmTilesServer(private val context: Context) {
         }
     }
 
-    suspend fun startWithAsset(assetName: String, routeToken: String): PmTilesMetadata = withContext(Dispatchers.IO) {
-        val assetBytes = context.assets.open(assetName).use { it.readBytes() }
-        val header = parseHeaderObject(assetBytes, assetBytes.size.toLong())
-        val source = if (assetBytes.size <= 16 * 1024 * 1024) {
-            PmTilesBackingSource.InMemoryBytes(assetBytes)
-        } else {
-            val dir = File(context.filesDir, "offline_maps").apply { mkdirs() }
-            val cached = File(dir, assetName)
-            if (!cached.exists() || cached.length() != assetBytes.size.toLong()) {
-                cached.writeBytes(assetBytes)
+    suspend fun copyUriToLocalFile(uri: Uri, targetFileName: String): File = withContext(Dispatchers.IO) {
+        val dir = File(context.filesDir, "offline_maps").apply { mkdirs() }
+        val tmp = File(dir, "$targetFileName.tmp")
+        val dest = File(dir, targetFileName)
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Unable to read selected PMTiles file")
+        input.use { src ->
+            tmp.outputStream().use { out ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val n = src.read(buffer)
+                    if (n <= 0) break
+                    out.write(buffer, 0, n)
+                }
+                out.flush()
             }
-            PmTilesBackingSource.LocalFile(cached, cached.length())
         }
+        if (dest.exists()) dest.delete()
+        if (!tmp.renameTo(dest)) {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
+        }
+        dest
+    }
+
+    suspend fun startWithAsset(assetName: String, routeToken: String): PmTilesMetadata = withContext(Dispatchers.IO) {
+        val dir = File(context.filesDir, "offline_maps").apply { mkdirs() }
+        val cached = File(dir, assetName)
+        val assetFdLength = runCatching {
+            context.assets.openFd(assetName).use { it.length }
+        }.getOrNull()
+
+        if (assetFdLength != null && assetFdLength > 16L * 1024L * 1024L) {
+            if (!cached.exists() || cached.length() != assetFdLength) {
+                val tmp = File(dir, "$assetName.tmp")
+                context.assets.open(assetName).use { input ->
+                    tmp.outputStream().use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n <= 0) break
+                            out.write(buffer, 0, n)
+                        }
+                        out.flush()
+                    }
+                }
+                if (cached.exists()) cached.delete()
+                if (!tmp.renameTo(cached)) {
+                    tmp.copyTo(cached, overwrite = true)
+                    tmp.delete()
+                }
+            }
+            return@withContext startWithLocalFile(cached, routeToken)
+        }
+
+        val maxInMemoryBytes = 16 * 1024 * 1024
+        val memOut = ByteArrayOutputStream(min(assetFdLength?.toInt() ?: 1_048_576, maxInMemoryBytes))
+        var spilledToDisk = false
+        val tmp = File(dir, "$assetName.tmp")
+        var diskOut: OutputStream? = null
+
+        try {
+            context.assets.open(assetName).use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    if (!spilledToDisk) {
+                        if (memOut.size() + n <= maxInMemoryBytes) {
+                            memOut.write(buf, 0, n)
+                        } else {
+                            spilledToDisk = true
+                            diskOut = tmp.outputStream()
+                            diskOut!!.write(memOut.toByteArray())
+                            memOut.reset()
+                            diskOut!!.write(buf, 0, n)
+                        }
+                    } else {
+                        diskOut!!.write(buf, 0, n)
+                    }
+                }
+                diskOut?.flush()
+            }
+        } finally {
+            runCatching { diskOut?.close() }
+        }
+
+        if (spilledToDisk) {
+            if (cached.exists()) cached.delete()
+            if (!tmp.renameTo(cached)) {
+                tmp.copyTo(cached, overwrite = true)
+                tmp.delete()
+            }
+            return@withContext startWithLocalFile(cached, routeToken)
+        }
+
+        val assetBytes = memOut.toByteArray()
+        val header = parseHeaderObject(assetBytes, assetBytes.size.toLong())
+        val source = PmTilesBackingSource.InMemoryBytes(assetBytes)
+        val index = PmTilesArchiveIndex.buildOrNull(header, source, ::readRange)
+        ensureServerStarted(source, index, routeToken)
+        index?.resolvedMetadata ?: header.metadata
+    }
+
+    suspend fun startWithLocalFile(file: File, routeToken: String): PmTilesMetadata = withContext(Dispatchers.IO) {
+        if (!file.exists() || file.length() < 127L) {
+            throw IllegalStateException("Offline map file not found: ${file.name}")
+        }
+        val prefix = RandomAccessFile(file, "r").use { raf ->
+            val len = raf.length().coerceAtMost(127L).toInt()
+            ByteArray(len).also { buf ->
+                raf.seek(0L)
+                raf.readFully(buf)
+            }
+        }
+        val header = parseHeaderObject(prefix, file.length())
+        val source = PmTilesBackingSource.LocalFile(file, file.length())
         val index = PmTilesArchiveIndex.buildOrNull(header, source, ::readRange)
         ensureServerStarted(source, index, routeToken)
         index?.resolvedMetadata ?: header.metadata
