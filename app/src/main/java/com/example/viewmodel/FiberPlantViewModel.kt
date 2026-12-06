@@ -22,7 +22,6 @@ import com.example.data.db.MapStyleMode
 import com.example.data.db.OfflineMapEntry
 import com.example.data.db.OfflineMapSourceType
 import com.example.data.db.PreferencesRepository
-import com.example.data.db.DefaultAgusanDelSurMap
 import com.example.data.db.DefaultPhilippinesMap
 import com.example.data.db.PHILIPPINES_PMTILES_FILENAME
 import com.example.data.db.RepairLogEntity
@@ -263,17 +262,17 @@ data class VisualBurst(
     val tone: FeedbackTone
 )
 
-private val DefaultAgusanViewportBounds: MapViewportBounds = PmTilesMetadata(
-    minZoom = 8,
-    maxZoom = 13,
-    minLat = 7.75,
-    minLng = 125.00,
-    maxLat = 9.32,
-    maxLng = 126.45,
-    centerZoom = 9,
-    centerLat = DefaultAgusanDelSurMap.centerLat,
-    centerLng = DefaultAgusanDelSurMap.centerLng,
-    fileSizeBytes = DefaultAgusanDelSurMap.fileSizeBytes
+private val DefaultPhilippinesViewportBounds: MapViewportBounds = PmTilesMetadata(
+    minZoom = 4,
+    maxZoom = 11,
+    minLat = 4.5,
+    minLng = 116.8,
+    maxLat = 21.2,
+    maxLng = 126.7,
+    centerZoom = DefaultPhilippinesMap.centerZoom,
+    centerLat = DefaultPhilippinesMap.centerLat,
+    centerLng = DefaultPhilippinesMap.centerLng,
+    fileSizeBytes = DefaultPhilippinesMap.fileSizeBytes
 ).toViewportBounds()
 
 data class MainUiState(
@@ -298,9 +297,9 @@ data class MainUiState(
     val repairPickSession: RepairPickSession? = null,
     val otdrSession: OtdrSession? = null,
     val gpsTelemetry: GpsTelemetry = GpsTelemetry(),
-    val cameraCenter: LatLngPoint = LatLngPoint(DefaultAgusanDelSurMap.centerLat, DefaultAgusanDelSurMap.centerLng),
-    val cameraZoom: Double = 9.5,
-    val viewportBounds: MapViewportBounds = DefaultAgusanViewportBounds,
+    val cameraCenter: LatLngPoint = LatLngPoint(DefaultPhilippinesMap.centerLat, DefaultPhilippinesMap.centerLng),
+    val cameraZoom: Double = DefaultPhilippinesMap.centerZoom.toDouble(),
+    val viewportBounds: MapViewportBounds = DefaultPhilippinesViewportBounds,
     val cameraCommand: MapCameraCommand? = null,
     val showRouteSetupDialog: Boolean = false,
     val editingRouteForDialog: FiberRouteWithDetails? = null,
@@ -343,9 +342,9 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     @Volatile
     private var latestCameraCenter: LatLngPoint =
-        LatLngPoint(DefaultAgusanDelSurMap.centerLat, DefaultAgusanDelSurMap.centerLng)
+        LatLngPoint(DefaultPhilippinesMap.centerLat, DefaultPhilippinesMap.centerLng)
     @Volatile
-    private var latestCameraZoom: Double = 9.5
+    private var latestCameraZoom: Double = DefaultPhilippinesMap.centerZoom.toDouble()
     @Volatile
     private var latestVisibleBounds: ServiceAreaBounds? = null
 
@@ -376,9 +375,9 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val pinEditSession: PinEditSession? = null,
         val repairPickSession: RepairPickSession? = null,
         val otdrSession: OtdrSession? = null,
-        val cameraCenter: LatLngPoint = LatLngPoint(DefaultAgusanDelSurMap.centerLat, DefaultAgusanDelSurMap.centerLng),
-        val cameraZoom: Double = 9.5,
-        val viewportBounds: MapViewportBounds = DefaultAgusanViewportBounds,
+        val cameraCenter: LatLngPoint = LatLngPoint(DefaultPhilippinesMap.centerLat, DefaultPhilippinesMap.centerLng),
+        val cameraZoom: Double = DefaultPhilippinesMap.centerZoom.toDouble(),
+        val viewportBounds: MapViewportBounds = DefaultPhilippinesViewportBounds,
         val cameraCommand: MapCameraCommand? = null,
         val showRouteSetupDialog: Boolean = false,
         val editingRouteForDialog: FiberRouteWithDetails? = null,
@@ -724,11 +723,11 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 preferencesRepository.setLastCamera(resolvedLat, resolvedLng, resolvedZoom)
             }
         }.onFailure { err ->
-            if (entry.id != DefaultAgusanDelSurMap.id) {
-                lastLoadedMapId = DefaultAgusanDelSurMap.id
-                preferencesRepository.setActiveMap(DefaultAgusanDelSurMap.id)
+            if (entry.id != DefaultPhilippinesMap.id) {
+                lastLoadedMapId = DefaultPhilippinesMap.id
+                preferencesRepository.setActiveMap(DefaultPhilippinesMap.id)
                 mountOfflineMap(
-                    entry = DefaultAgusanDelSurMap,
+                    entry = DefaultPhilippinesMap,
                     moveCameraToBounds = true
                 )
                 return

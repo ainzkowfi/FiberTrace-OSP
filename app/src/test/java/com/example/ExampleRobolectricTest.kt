@@ -18,7 +18,7 @@ import com.example.audio.SoundCue
 import com.example.audio.SoundEffectsManager
 import com.example.data.db.AssetPinEntity
 import com.example.data.db.AssetType
-import com.example.data.db.DefaultAgusanDelSurMap
+import com.example.data.db.DefaultPhilippinesMap
 import com.example.data.db.FiberRouteEntity
 import com.example.data.db.FiberRouteWithDetails
 import com.example.data.db.LabelDensity
@@ -70,14 +70,14 @@ class ExampleRobolectricTest {
         val appName = context.getString(R.string.app_name)
         assertEquals("FiberTrace-OSP", appName)
         assertEquals("com.ainzkowfi.fibertrace", BuildConfig.APPLICATION_ID)
-        assertEquals("1.1.0", BuildConfig.VERSION_NAME)
-        assertEquals(2, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.0", BuildConfig.VERSION_NAME)
+        assertEquals(3, BuildConfig.VERSION_CODE)
     }
 
     @Test
-    fun `bundled agusan del sur default pmtiles asset is valid v3 archive`() {
+    fun `bundled philippines default pmtiles asset is valid v3 archive`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        context.assets.open(DefaultAgusanDelSurMap.uriOrAssetPath).use { stream ->
+        context.assets.open(DefaultPhilippinesMap.uriOrAssetPath).use { stream ->
             val header = ByteArray(8)
             val read = stream.read(header)
             assertEquals(8, read)
@@ -87,16 +87,16 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `offline map store keeps default Agusan del Sur and blocks deleting below one map`() = runBlocking {
+    fun `offline map store keeps default Philippines map and blocks deleting below one map`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = PreferencesRepository(context)
 
         val initial = repo.settingsFlow.first()
         assertEquals(1, initial.offlineMaps.size)
-        assertEquals(DefaultAgusanDelSurMap.id, initial.activeMap.id)
+        assertEquals(DefaultPhilippinesMap.id, initial.activeMap.id)
 
         // Attempt to delete when only 1 map exists -> blocked
-        val blockedResult = repo.deleteMapIfAllowed(DefaultAgusanDelSurMap.id)
+        val blockedResult = repo.deleteMapIfAllowed(DefaultPhilippinesMap.id)
         assertNull(blockedResult)
         assertEquals(1, repo.settingsFlow.first().offlineMaps.size)
 
@@ -120,27 +120,27 @@ class ExampleRobolectricTest {
         // Deleting the active second map succeeds and falls back to the remaining map
         val nextActive = repo.deleteMapIfAllowed(secondMap.id)
         assertNotNull(nextActive)
-        assertEquals(DefaultAgusanDelSurMap.id, nextActive!!.id)
+        assertEquals(DefaultPhilippinesMap.id, nextActive!!.id)
 
         val afterDelete = repo.settingsFlow.first()
         assertEquals(1, afterDelete.offlineMaps.size)
-        assertTrue(afterDelete.offlineMaps.any { it.id == DefaultAgusanDelSurMap.id })
+        assertTrue(afterDelete.offlineMaps.any { it.id == DefaultPhilippinesMap.id })
 
         // Deleting the last remaining map is blocked again
-        val blockedAgain = repo.deleteMapIfAllowed(DefaultAgusanDelSurMap.id)
+        val blockedAgain = repo.deleteMapIfAllowed(DefaultPhilippinesMap.id)
         assertNull(blockedAgain)
         assertEquals(1, repo.settingsFlow.first().offlineMaps.size)
     }
 
     @Test
-    fun `local pmtiles server serves Agusan del Sur range bytes and offline glyphs`() = runBlocking {
+    fun `local pmtiles server serves Philippines range bytes and offline glyphs`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val server = LocalPmTilesServer(context)
         try {
-            val meta = server.startWithAsset(DefaultAgusanDelSurMap.uriOrAssetPath, "agusan_test.pmtiles")
-            assertEquals(8, meta.minZoom)
-            assertEquals(13, meta.maxZoom)
-            assertEquals(9_716_288L, meta.fileSizeBytes)
+            val meta = server.startWithAsset(DefaultPhilippinesMap.uriOrAssetPath, "philippines_test.pmtiles")
+            assertEquals(4, meta.minZoom)
+            assertEquals(11, meta.maxZoom)
+            assertEquals(DefaultPhilippinesMap.fileSizeBytes, meta.fileSizeBytes)
 
             val viewport = meta.toViewportBounds()
             val latSpan = meta.maxLat - meta.minLat
@@ -149,20 +149,19 @@ class ExampleRobolectricTest {
             assertTrue("Expected >=49% offset beyond maxLat", (viewport.maxLat - meta.maxLat) >= latSpan * 0.49)
             assertTrue("Expected >=49% offset beyond minLng", (meta.minLng - viewport.minLng) >= lngSpan * 0.49)
             assertTrue("Expected >=49% offset beyond maxLng", (viewport.maxLng - meta.maxLng) >= lngSpan * 0.49)
-            assertTrue("Expected regional minZoom >= 8.3", viewport.minZoom >= 8.3)
+            assertEquals(5.0, viewport.minZoom, 0.01)
+            assertTrue(viewport.maxZoom >= 18.0)
             assertTrue(viewport.contains(meta.minLat, meta.minLng))
             assertTrue(viewport.contains(meta.maxLat, meta.maxLng))
 
-            assertTrue(meta.contains(8.5350, 125.7550)) // Province center
-            assertTrue(meta.contains(8.5060, 125.9780)) // San Francisco
-            assertTrue(meta.contains(8.7140, 125.7480)) // Bayugan City
-            assertTrue(meta.contains(8.0490, 126.0640)) // Trento
-            assertTrue(meta.contains(8.6780, 125.6470)) // Esperanza
-            assertTrue(meta.contains(8.1870, 125.8470)) // Loreto
-            assertFalse(meta.contains(14.5995, 120.9842)) // Manila is outside Agusan del Sur bounds
-            assertFalse(meta.contains(7.5006, 134.6242)) // Melekeok (Palau) is outside bounds
-            assertFalse(meta.contains(0.7893, 127.3634)) // Ternate (Indonesia) is outside bounds
-            assertFalse(meta.contains(1.4748, 124.8421)) // Manado (Indonesia) is outside bounds
+            assertTrue(meta.contains(14.5995, 120.9842)) // Manila
+            assertTrue(meta.contains(10.3157, 123.8854)) // Cebu City
+            assertTrue(meta.contains(7.1907, 125.4553))  // Davao City
+            assertTrue(meta.contains(8.0500, 126.0600))  // Trento, Agusan del Sur
+            assertTrue(meta.contains(16.4023, 120.5960)) // Baguio
+            assertTrue(meta.contains(9.7890, 118.7350))  // Puerto Princesa
+            assertFalse(meta.contains(35.6762, 139.6503)) // Tokyo is outside Philippines bounds
+            assertFalse(meta.contains(1.3521, 103.8198))  // Singapore is outside Philippines bounds
 
             val pmtilesUrl = server.getActivePmtilesUrl()
             assertNotNull(pmtilesUrl)
@@ -186,18 +185,18 @@ class ExampleRobolectricTest {
 
             val tilesTemplate = server.getTilesUrlTemplate()
             assertNotNull(tilesTemplate)
-            val centerTileUrl = tilesTemplate!!
-                .replace("{z}", "13")
-                .replace("{x}", "6958")
-                .replace("{y}", "3898")
-            val tConn = URL(centerTileUrl).openConnection() as HttpURLConnection
+            val manilaTileUrl = tilesTemplate!!
+                .replace("{z}", "11")
+                .replace("{x}", "1712")
+                .replace("{y}", "940")
+            val tConn = URL(manilaTileUrl).openConnection() as HttpURLConnection
             assertEquals(200, tConn.responseCode)
             val mvtBytes = tConn.inputStream.use { it.readBytes() }
-            assertTrue("Expected non-empty decoded MVT tile for zoomed-in z13 area", mvtBytes.isNotEmpty())
+            assertTrue("Expected non-empty decoded MVT tile for Manila z11", mvtBytes.isNotEmpty())
             tConn.disconnect()
 
             val outsideTileUrl = tilesTemplate
-                .replace("{z}", "13")
+                .replace("{z}", "11")
                 .replace("{x}", "100")
                 .replace("{y}", "100")
             val oConn = URL(outsideTileUrl).openConnection() as HttpURLConnection

@@ -412,7 +412,7 @@ internal sealed interface PmTilesBackingSource {
 }
 
 internal fun parsePmTilesHeaderBytes(bytes: ByteArray, totalSize: Long): PmTilesHeader {
-    val fallbackMeta = PmTilesMetadata(8, 13, 7.75, 125.00, 9.32, 126.45, 9, 8.5350, 125.7550, totalSize)
+    val fallbackMeta = PmTilesMetadata(4, 11, 4.5, 116.8, 21.2, 126.7, 6, 12.8797, 121.7740, totalSize)
     if (bytes.size < 127) {
         return PmTilesHeader(0L, 0, 0L, 0, 0L, 2, 2, 1, fallbackMeta)
     }

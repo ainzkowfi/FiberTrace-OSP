@@ -73,12 +73,12 @@ class MvtTileSlicerTest {
     }
 
     @Test
-    fun `agusan pmtiles synthesizes missing high-zoom edge tiles from ancestor tiles`() {
+    fun `philippines pmtiles synthesizes high-zoom street tiles from z11 ancestor tiles`() {
         val pmtilesFile = listOf(
-            File("src/main/assets/agusan_del_sur_default.pmtiles"),
-            File("app/src/main/assets/agusan_del_sur_default.pmtiles")
+            File("src/main/assets/philippines.pmtiles"),
+            File("app/src/main/assets/philippines.pmtiles")
         ).firstOrNull { it.exists() }
-            ?: throw AssertionError("Could not locate agusan_del_sur_default.pmtiles for test")
+            ?: throw AssertionError("Could not locate philippines.pmtiles for test")
 
         val archive = openPmTilesArchiveFromBytes(pmtilesFile.readBytes())
         assertNotNull("Failed to open bundled PMTiles archive", archive)
@@ -102,23 +102,23 @@ class MvtTileSlicerTest {
             meta.tileCoverageMaxLat >= meta.maxLat
         )
 
-        // Exact center tile exists directly in archive
-        val centerBytes = archive.readTileBytes(13, 6956, 3900)
-        assertNotNull(centerBytes)
-        assertTrue(centerBytes!!.isNotEmpty())
-        val exactCenter = archive.readExactTileBytes(PmTilesArchiveIndex.zxyToTileId(13, 6956, 3900))
-        assertArrayEquals(exactCenter, centerBytes)
+        // Exact z11 Manila tile exists directly in archive
+        val manilaBytes = archive.readTileBytes(11, 1712, 940)
+        assertNotNull(manilaBytes)
+        assertTrue(manilaBytes!!.isNotEmpty())
+        val exactManila = archive.readExactTileBytes(PmTilesArchiveIndex.zxyToTileId(11, 1712, 940))
+        assertArrayEquals(exactManila, manilaBytes)
 
-        // Perimeter tiles omitted from z=13 extract but covered by z=8..10 ancestor tiles
-        val missingEdgeCoords = listOf(
-            Triple(13, 6939, 3900), // West edge
-            Triple(13, 6974, 3900), // East edge
-            Triple(13, 6956, 3881), // North edge
-            Triple(13, 6956, 3920)  // South edge
+        // Zoomed-in z13 tiles beyond z11 maxZoom synthesize cleanly from z11 ancestors
+        val zoomedCoords = listOf(
+            Triple(13, 1712 * 4 + 1, 940 * 4 + 1), // Manila z13
+            Triple(13, 1728 * 4 + 1, 964 * 4 + 1), // Cebu z13
+            Triple(13, 1737 * 4 + 1, 982 * 4 + 1), // Davao z13
+            Triple(13, 1741 * 4 + 1, 978 * 4 + 1)  // Trento z13
         )
-        for ((z, x, y) in missingEdgeCoords) {
+        for ((z, x, y) in zoomedCoords) {
             assertNull(
-                "Expected ($z,$x,$y) to be omitted as an exact z=13 tile",
+                "Expected ($z,$x,$y) above z11 to not exist as an exact tile",
                 archive.readExactTileBytes(PmTilesArchiveIndex.zxyToTileId(z, x, y))
             )
             val sliced = archive.readTileBytes(z, x, y)

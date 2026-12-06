@@ -87,22 +87,10 @@ val DefaultPhilippinesMap = OfflineMapEntry(
     name = "Philippines (National)",
     sourceType = OfflineMapSourceType.ASSET,
     uriOrAssetPath = PHILIPPINES_PMTILES_FILENAME,
-    fileSizeBytes = 0L,
+    fileSizeBytes = 32_632_841L,
     centerLat = 12.8797,
     centerLng = 121.7740,
     centerZoom = 6,
-    isBuiltIn = true
-)
-
-val DefaultAgusanDelSurMap = OfflineMapEntry(
-    id = "default_agusan_del_sur",
-    name = "Agusan del Sur (Full Province)",
-    sourceType = OfflineMapSourceType.ASSET,
-    uriOrAssetPath = "agusan_del_sur_default.pmtiles",
-    fileSizeBytes = 9_716_288L,
-    centerLat = 8.5350,
-    centerLng = 125.7550,
-    centerZoom = 9,
     isBuiltIn = true
 )
 
@@ -134,9 +122,9 @@ fun resolveAvailablePhilippinesMap(context: Context): OfflineMapEntry? {
         )
     }
     if (hasBundledPhilippinesAsset(context)) {
-        val assetLen = runCatching { context.assets.openFd(PHILIPPINES_PMTILES_FILENAME).length }
+        val assetLen = runCatching { context.assets.openFd(PHILIPPINES_PMTILES_FILENAME).use { it.length } }
             .getOrDefault(0L)
-            .coerceAtLeast(0L)
+            .takeIf { it > 0L } ?: DefaultPhilippinesMap.fileSizeBytes
         return DefaultPhilippinesMap.copy(
             sourceType = OfflineMapSourceType.ASSET,
             uriOrAssetPath = PHILIPPINES_PMTILES_FILENAME,
@@ -148,19 +136,19 @@ fun resolveAvailablePhilippinesMap(context: Context): OfflineMapEntry? {
 }
 
 data class UserSettings(
-    val offlineMaps: List<OfflineMapEntry> = listOf(DefaultAgusanDelSurMap),
-    val activeMapId: String = DefaultAgusanDelSurMap.id,
+    val offlineMaps: List<OfflineMapEntry> = listOf(DefaultPhilippinesMap),
+    val activeMapId: String = DefaultPhilippinesMap.id,
     val mapStyleMode: MapStyleMode = MapStyleMode.NIGHT_OUTAGE,
     val labelDensity: LabelDensity = LabelDensity.ALL,
     val technicianName: String = "OSP-Tech-01",
-    val lastCenterLat: Double = DefaultAgusanDelSurMap.centerLat,
-    val lastCenterLng: Double = DefaultAgusanDelSurMap.centerLng,
-    val lastZoom: Double = 9.5,
+    val lastCenterLat: Double = DefaultPhilippinesMap.centerLat,
+    val lastCenterLng: Double = DefaultPhilippinesMap.centerLng,
+    val lastZoom: Double = DefaultPhilippinesMap.centerZoom.toDouble(),
     val soundEffectsEnabled: Boolean = true,
     val serviceArea: ServiceAreaConfig = ServiceAreaConfig()
 ) {
     val activeMap: OfflineMapEntry
-        get() = offlineMaps.find { it.id == activeMapId } ?: offlineMaps.firstOrNull() ?: DefaultAgusanDelSurMap
+        get() = offlineMaps.find { it.id == activeMapId } ?: offlineMaps.firstOrNull() ?: DefaultPhilippinesMap
 
     val hasNationalPhilippinesMap: Boolean
         get() = offlineMaps.any { it.id == DefaultPhilippinesMap.id }
@@ -189,19 +177,15 @@ class PreferencesRepository(private val context: Context) {
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
-        val detectedPhilippines = resolveAvailablePhilippinesMap(context)
-        val defaultMaps = if (detectedPhilippines != null) {
-            listOf(detectedPhilippines, DefaultAgusanDelSurMap)
-        } else {
-            listOf(DefaultAgusanDelSurMap)
-        }
+        val detectedPhilippines = resolveAvailablePhilippinesMap(context) ?: DefaultPhilippinesMap
+        val defaultMaps = listOf(detectedPhilippines)
 
         val storedRawMaps = prefs[Keys.OFFLINE_MAPS_JSON]?.let { json ->
             runCatching { mapListAdapter.fromJson(json) }.getOrNull()
         }?.takeIf { it.isNotEmpty() }
 
         val rawMaps = if (storedRawMaps != null) {
-            if (detectedPhilippines != null && storedRawMaps.none { it.id == DefaultPhilippinesMap.id }) {
+            if (storedRawMaps.none { it.id == DefaultPhilippinesMap.id }) {
                 listOf(detectedPhilippines) + storedRawMaps
             } else {
                 storedRawMaps
@@ -212,7 +196,7 @@ class PreferencesRepository(private val context: Context) {
 
         val parsedMaps = rawMaps.mapNotNull { entry ->
             when (entry.id) {
-                DefaultAgusanDelSurMap.id -> DefaultAgusanDelSurMap
+                "default_agusan_del_sur" -> null
                 DefaultPhilippinesMap.id -> when (entry.sourceType) {
                     OfflineMapSourceType.LOCAL_FILE -> {
                         val file = File(entry.uriOrAssetPath)
@@ -227,7 +211,7 @@ class PreferencesRepository(private val context: Context) {
                 }
                 else -> entry
             }
-        }.ifEmpty { listOf(DefaultAgusanDelSurMap) }
+        }.ifEmpty { listOf(detectedPhilippines) }
 
         val storedActiveId = prefs[Keys.ACTIVE_MAP_ID]
         val validActiveId = if (parsedMaps.any { it.id == storedActiveId }) {
@@ -406,11 +390,11 @@ class PreferencesRepository(private val context: Context) {
     }
 
     private fun readStoredOrDefaultMaps(prefs: Preferences): List<OfflineMapEntry> {
+        val detectedPhilippines = resolveAvailablePhilippinesMap(context) ?: DefaultPhilippinesMap
         return prefs[Keys.OFFLINE_MAPS_JSON]?.let { json ->
             runCatching { mapListAdapter.fromJson(json) }.getOrNull()
-        }?.takeIf { it.isNotEmpty() } ?: buildList {
-            resolveAvailablePhilippinesMap(context)?.let(::add)
-            add(DefaultAgusanDelSurMap)
-        }
+        }?.filterNot { it.id == "default_agusan_del_sur" }
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf(detectedPhilippines)
     }
 }
