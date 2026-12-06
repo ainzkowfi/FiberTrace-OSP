@@ -94,6 +94,9 @@ data class MapRenderData(
     val isDrawingMode: Boolean,
     val isEditRouteMode: Boolean,
     val editSelectedVertexIndex: Int?,
+    val showEditMidpoints: Boolean = false,
+    val showExtendPulseHalo: Boolean = false,
+    val extendFromStartOrigin: Boolean = false,
     val snapTetherStart: LatLngPoint?,
     val snapTetherEnd: LatLngPoint?,
     val otdrFaultPoint: LatLngPoint?,
@@ -137,6 +140,9 @@ private object LayerIds {
     const val LYR_DRAFT_LINE = "ft-lyr-draft-line"
     const val SRC_DRAFT_MIDPOINTS = "ft-src-draft-midpoints"
     const val LYR_DRAFT_MIDPOINTS = "ft-lyr-draft-midpoints"
+    const val LYR_DRAFT_MIDPOINTS_PLUS = "ft-lyr-draft-midpoints-plus"
+    const val SRC_DRAFT_SELECTION_RING = "ft-src-draft-selection-ring"
+    const val LYR_DRAFT_SELECTION_RING = "ft-lyr-draft-selection-ring"
     const val SRC_DRAFT_DOTS = "ft-src-draft-dots"
     const val LYR_DRAFT_DOTS = "ft-lyr-draft-dots"
     const val SRC_TAIL_HALO = "ft-src-tail-halo"
@@ -188,6 +194,11 @@ fun MapLibreCanvas(
     cameraCommand: MapCameraCommand?,
     roadFeatureProvider: MapRoadFeatureProvider? = null,
     onMapTap: (LatLngPoint, PointF) -> Unit,
+    onEditVertexTapped: (Int) -> Unit = {},
+    onEditMidpointTapped: (Int) -> Unit = {},
+    onEditVertexDragStart: (Int) -> Unit = {},
+    onEditVertexDragMove: (LatLngPoint) -> Unit = {},
+    onEditVertexDragEnd: (Boolean) -> Unit = {},
     onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
     onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> }
 ) {
@@ -196,17 +207,27 @@ fun MapLibreCanvas(
 
     remember(context) {
         MapLibre.getInstance(context)
+        MapLibre.setConnected(true)
     }
 
     val latestOnMapTap by rememberUpdatedState(onMapTap)
+    val latestOnEditVertexTapped by rememberUpdatedState(onEditVertexTapped)
+    val latestOnEditMidpointTapped by rememberUpdatedState(onEditMidpointTapped)
+    val latestOnEditVertexDragStart by rememberUpdatedState(onEditVertexDragStart)
+    val latestOnEditVertexDragMove by rememberUpdatedState(onEditVertexDragMove)
+    val latestOnEditVertexDragEnd by rememberUpdatedState(onEditVertexDragEnd)
     val latestOnCameraChanged by rememberUpdatedState(onCameraCenterChanged)
     val latestOnCameraMoving by rememberUpdatedState(onCameraMoving)
     val latestRenderData by rememberUpdatedState(renderData)
     val latestPulseProgress by rememberUpdatedState(pulseProgress)
     val latestViewportBounds by rememberUpdatedState(viewportBounds)
+    val latestHasTileSource by rememberUpdatedState(
+        !tilesUrlTemplate.isNullOrBlank() || !pmtilesHttpUrl.isNullOrBlank()
+    )
 
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
+    var styleRetryNonce by remember { mutableStateOf(0) }
 
     val mapView = remember {
         val options = MapLibreMapOptions.createFromAttributes(context, null).apply {
@@ -218,6 +239,9 @@ fun MapLibreCanvas(
             onCreate(null)
             addOnDidFailLoadingMapListener { errorMsg ->
                 android.util.Log.e("FiberTraceMap", "MapLibre load error: $errorMsg")
+                if (latestHasTileSource && styleRetryNonce < 3) {
+                    styleRetryNonce += 1
+                }
             }
         }
     }
@@ -318,7 +342,10 @@ fun MapLibreCanvas(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> lifecycleTracker.handleStart()
-                Lifecycle.Event.ON_RESUME -> lifecycleTracker.handleResume()
+                Lifecycle.Event.ON_RESUME -> {
+                    MapLibre.setConnected(true)
+                    lifecycleTracker.handleResume()
+                }
                 Lifecycle.Event.ON_PAUSE -> lifecycleTracker.handlePause()
                 Lifecycle.Event.ON_STOP -> lifecycleTracker.handleStop()
                 Lifecycle.Event.ON_DESTROY -> lifecycleTracker.destroyOnce()
@@ -337,9 +364,18 @@ fun MapLibreCanvas(
         }
     }
 
+    // Reset retry counter when tile endpoints legitimately change
+    LaunchedEffect(pmtilesHttpUrl, tilesUrlTemplate) {
+        styleRetryNonce = 0
+    }
+
     // Apply style cleanly when tile URLs, glyphs URL, theme mode, or label density changes
-    LaunchedEffect(mapInstance, pmtilesHttpUrl, tilesUrlTemplate, mapMetadata, glyphsUrlTemplate, styleMode, labelDensity) {
+    LaunchedEffect(mapInstance, pmtilesHttpUrl, tilesUrlTemplate, mapMetadata, glyphsUrlTemplate, styleMode, labelDensity, styleRetryNonce) {
         val map = mapInstance ?: return@LaunchedEffect
+        if (styleRetryNonce > 0) {
+            kotlinx.coroutines.delay(350L)
+        }
+        MapLibre.setConnected(true)
         styleReady = false
         val styleJson = MapStyleBuilder.buildStyleJson(
             pmtilesHttpUrl = pmtilesHttpUrl,
@@ -355,6 +391,7 @@ fun MapLibreCanvas(
             pushRenderDataToStyle(style, latestRenderData)
             updatePulseLayers(style, latestPulseProgress, latestRenderData)
             styleReady = true
+            mapView.invalidate()
         }
     }
 
@@ -404,6 +441,9 @@ fun MapLibreCanvas(
         styleReady,
         pulseProgress,
         renderData.isDrawingMode,
+        renderData.showExtendPulseHalo,
+        renderData.extendFromStartOrigin,
+        renderData.activeDraftVertices,
         renderData.otdrFaultPoint,
         renderData.otdrSuspectRepairUuids
     ) {
@@ -473,6 +513,103 @@ fun MapLibreCanvas(
                 }
                 false
             }
+            val touchSlopPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+            val hitRadiusPx = 30f * context.resources.displayMetrics.density
+            var dragCandidateIdx = -1
+            var dragStarted = false
+            var dragDownX = 0f
+            var dragDownY = 0f
+            var dragOffsetX = 0f
+            var dragOffsetY = 0f
+
+            fun resetDragState(view: View) {
+                dragCandidateIdx = -1
+                dragStarted = false
+                view.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+
+            mapView.setOnTouchListener { view, event ->
+                val map = mapInstance ?: return@setOnTouchListener false
+                val rd = latestRenderData
+                if (!rd.isEditRouteMode || !rd.showEditMidpoints) {
+                    if (dragCandidateIdx >= 0) {
+                        if (dragStarted) latestOnEditVertexDragEnd(true)
+                        resetDragState(view)
+                    }
+                    return@setOnTouchListener false
+                }
+
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        val selIdx = rd.editSelectedVertexIndex
+                        val selPt = selIdx?.let { rd.activeDraftVertices.getOrNull(it) }
+                        if (selIdx != null && selPt != null && event.pointerCount == 1) {
+                            val loc = map.projection.toScreenLocation(LatLng(selPt.latitude, selPt.longitude))
+                            val dist = hypot(event.x - loc.x, event.y - loc.y)
+                            if (dist <= hitRadiusPx) {
+                                dragCandidateIdx = selIdx
+                                dragStarted = false
+                                dragDownX = event.x
+                                dragDownY = event.y
+                                dragOffsetX = loc.x - event.x
+                                dragOffsetY = loc.y - event.y
+                                view.parent?.requestDisallowInterceptTouchEvent(true)
+                                return@setOnTouchListener true
+                            }
+                        }
+                        false
+                    }
+                    android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                        if (dragCandidateIdx >= 0) {
+                            if (dragStarted) latestOnEditVertexDragEnd(true)
+                            resetDragState(view)
+                        }
+                        false
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        if (dragCandidateIdx < 0) return@setOnTouchListener false
+                        if (event.pointerCount > 1) {
+                            if (dragStarted) latestOnEditVertexDragEnd(true)
+                            resetDragState(view)
+                            return@setOnTouchListener false
+                        }
+                        if (!dragStarted && hypot(event.x - dragDownX, event.y - dragDownY) >= touchSlopPx) {
+                            dragStarted = true
+                            latestOnEditVertexDragStart(dragCandidateIdx)
+                        }
+                        if (dragStarted) {
+                            val geo = map.projection.fromScreenLocation(
+                                PointF(event.x + dragOffsetX, event.y + dragOffsetY)
+                            )
+                            latestOnEditVertexDragMove(LatLngPoint(geo.latitude, geo.longitude))
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (dragCandidateIdx < 0) return@setOnTouchListener false
+                        val idx = dragCandidateIdx
+                        val wasDragging = dragStarted
+                        resetDragState(view)
+                        if (wasDragging) {
+                            latestOnEditVertexDragEnd(false)
+                        } else {
+                            latestOnEditVertexTapped(idx)
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        if (dragCandidateIdx < 0) return@setOnTouchListener false
+                        val wasDragging = dragStarted
+                        resetDragState(view)
+                        if (wasDragging) {
+                            latestOnEditVertexDragEnd(true)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+
             mapView.getMapAsync { map ->
                 val bounds = latestViewportBounds
                 val minZ = bounds?.minZoom ?: 8.3
@@ -509,6 +646,46 @@ fun MapLibreCanvas(
 
                 map.addOnMapClickListener { latLng ->
                     val screenPt = map.projection.toScreenLocation(latLng)
+                    val rd = latestRenderData
+                    if (rd.isEditRouteMode && rd.showEditMidpoints && rd.activeDraftVertices.isNotEmpty()) {
+                        val density = mapView.resources.displayMetrics.density
+                        val vertexHitPx = 28f * density
+                        val midpointHitPx = 24f * density
+
+                        var bestVIdx = -1
+                        var bestVDist = Float.MAX_VALUE
+                        rd.activeDraftVertices.forEachIndexed { idx, pt ->
+                            val loc = map.projection.toScreenLocation(LatLng(pt.latitude, pt.longitude))
+                            val d = hypot(screenPt.x - loc.x, screenPt.y - loc.y)
+                            if (d < bestVDist) {
+                                bestVDist = d
+                                bestVIdx = idx
+                            }
+                        }
+                        if (bestVIdx >= 0 && bestVDist <= vertexHitPx) {
+                            latestOnEditVertexTapped(bestVIdx)
+                            return@addOnMapClickListener true
+                        }
+
+                        var bestMIdx = -1
+                        var bestMDist = Float.MAX_VALUE
+                        for (i in 0 until rd.activeDraftVertices.lastIndex) {
+                            val a = rd.activeDraftVertices[i]
+                            val b = rd.activeDraftVertices[i + 1]
+                            if (GeoMath.haversineMeters(a, b) < 1.5) continue
+                            val mid = GeoMath.midpointLatLng(a, b)
+                            val loc = map.projection.toScreenLocation(LatLng(mid.latitude, mid.longitude))
+                            val d = hypot(screenPt.x - loc.x, screenPt.y - loc.y)
+                            if (d < bestMDist) {
+                                bestMDist = d
+                                bestMIdx = i
+                            }
+                        }
+                        if (bestMIdx >= 0 && bestMDist <= midpointHitPx) {
+                            latestOnEditMidpointTapped(bestMIdx)
+                            return@addOnMapClickListener true
+                        }
+                    }
                     latestOnMapTap(LatLngPoint(latLng.latitude, latLng.longitude), screenPt)
                     true
                 }
@@ -626,6 +803,7 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         LayerIds.SRC_PINS,
         LayerIds.SRC_DRAFT_LINE,
         LayerIds.SRC_DRAFT_MIDPOINTS,
+        LayerIds.SRC_DRAFT_SELECTION_RING,
         LayerIds.SRC_DRAFT_DOTS,
         LayerIds.SRC_TAIL_HALO,
         LayerIds.SRC_SNAP_TETHER,
@@ -636,16 +814,20 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
     val dataFade = TransitionOptions(340L, 0L)
 
     if (style.getLayer(LayerIds.LYR_GRID) == null) {
-        style.addLayer(
-            LineLayer(LayerIds.LYR_GRID, LayerIds.SRC_GRID).apply {
-                setProperties(
-                    lineColor(gridColor),
-                    lineWidth(1f),
-                    lineOpacity(0.55f)
-                )
-                lineOpacityTransition = dataFade
-            }
-        )
+        val hasEarthBase = style.getLayer("earth-base") != null
+        val gridLayer = LineLayer(LayerIds.LYR_GRID, LayerIds.SRC_GRID).apply {
+            setProperties(
+                lineColor(gridColor),
+                lineWidth(1f),
+                lineOpacity(if (hasEarthBase) 0.24f else 0.55f)
+            )
+            lineOpacityTransition = dataFade
+        }
+        if (hasEarthBase) {
+            style.addLayerBelow(gridLayer, "earth-base")
+        } else {
+            style.addLayer(gridLayer)
+        }
     }
 
     if (style.getLayer(LayerIds.LYR_SOLO_CASING) == null) {
@@ -863,13 +1045,30 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         style.addLayer(
             CircleLayer(LayerIds.LYR_DRAFT_MIDPOINTS, LayerIds.SRC_DRAFT_MIDPOINTS).apply {
                 setProperties(
-                    circleColor("#00E5FF"),
-                    circleRadius(6f),
-                    circleOpacity(0.85f),
-                    circleStrokeColor("#FFFFFF"),
+                    circleColor(if (isNight) "#0B111E" else "#FFFFFF"),
+                    circleRadius(9f),
+                    circleOpacity(0.58f),
+                    circleStrokeColor("#00E5FF"),
                     circleStrokeWidth(1.5f)
                 )
                 circleOpacityTransition = dataFade
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_DRAFT_MIDPOINTS_PLUS) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_DRAFT_MIDPOINTS_PLUS, LayerIds.SRC_DRAFT_MIDPOINTS).apply {
+                setProperties(
+                    textField("+"),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(13f),
+                    textColor(if (isNight) "#E2F8FF" else "#0F172A"),
+                    textOpacity(0.82f),
+                    textAllowOverlap(true),
+                    textIgnorePlacement(true)
+                )
+                textOpacityTransition = dataFade
             }
         )
     }
@@ -884,6 +1083,22 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         )
     }
 
+    if (style.getLayer(LayerIds.LYR_DRAFT_SELECTION_RING) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_DRAFT_SELECTION_RING, LayerIds.SRC_DRAFT_SELECTION_RING).apply {
+                setProperties(
+                    circleColor("#FFB300"),
+                    circleOpacity(0.24f),
+                    circleRadius(16.5f),
+                    circleStrokeColor("#FFB300"),
+                    circleStrokeWidth(3.0f)
+                )
+                circleRadiusTransition = dataFade
+                circleOpacityTransition = dataFade
+            }
+        )
+    }
+
     if (style.getLayer(LayerIds.LYR_DRAFT_DOTS) == null) {
         style.addLayer(
             CircleLayer(LayerIds.LYR_DRAFT_DOTS, LayerIds.SRC_DRAFT_DOTS).apply {
@@ -891,7 +1106,7 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
                     circleColor(Expression.get("color")),
                     circleRadius(Expression.get("radius")),
                     circleStrokeColor("#FFFFFF"),
-                    circleStrokeWidth(2f)
+                    circleStrokeWidth(2.2f)
                 )
                 circleRadiusTransition = dataFade
                 circleOpacityTransition = dataFade
@@ -990,10 +1205,12 @@ private fun updatePulseLayers(
     pulseProgress: Float,
     data: MapRenderData
 ) {
-    val tailActive = data.isDrawingMode && data.activeDraftVertices.isNotEmpty()
+    val tailActive = (data.isDrawingMode || data.showExtendPulseHalo) && data.activeDraftVertices.isNotEmpty()
+    val haloColorHex = if (data.extendFromStartOrigin) "#00E676" else "#00E5FF"
     style.getLayerAs<CircleLayer>(LayerIds.LYR_TAIL_HALO)?.setProperties(
-        circleRadius(10f + 12f * pulseProgress),
-        circleOpacity(if (tailActive) (1f - pulseProgress) * 0.75f else 0f)
+        circleColor(haloColorHex),
+        circleRadius(10f + 13f * pulseProgress),
+        circleOpacity(if (tailActive) (1f - pulseProgress) * 0.78f else 0f)
     )
 
     val otdrActive = data.otdrFaultPoint != null
@@ -1213,14 +1430,23 @@ private fun pushRenderDataToStyle(
 
     val draftDotFeatures = draftVerts.mapIndexed { idx, pt ->
         val isTail = data.isDrawingMode && idx == draftVerts.lastIndex
+        val isOriginDot = data.isEditRouteMode && idx == 0
+        val isExtendAnchor = data.showExtendPulseHalo && (
+            (data.extendFromStartOrigin && idx == 0) ||
+                (!data.extendFromStartOrigin && idx == draftVerts.lastIndex)
+            )
         val isEditSelected = data.isEditRouteMode && idx == data.editSelectedVertexIndex
         val color = when {
             isEditSelected -> "#FFB300"
+            isExtendAnchor -> if (data.extendFromStartOrigin) "#00E676" else "#00E5FF"
+            isOriginDot -> "#00E676"
             isTail -> "#00E676"
             else -> data.activeDraftColorHex ?: "#00E5FF"
         }
         val radius = when {
-            isEditSelected -> 11f
+            isEditSelected -> 10.5f
+            isExtendAnchor -> 9.0f
+            isOriginDot -> 8.5f
             data.isEditRouteMode -> 7.5f
             isTail -> 8.5f
             else -> 6f
@@ -1231,16 +1457,42 @@ private fun pushRenderDataToStyle(
         }
     }
 
-    // Never auto-generate midpoint dots in Edit Route mode — strictly user-placed dots only
-    val midpointFeatures = emptyList<Feature>()
+    val selectionRingFeatures = if (data.isEditRouteMode &&
+        data.editSelectedVertexIndex != null &&
+        data.editSelectedVertexIndex in draftVerts.indices
+    ) {
+        val selPt = draftVerts[data.editSelectedVertexIndex]
+        listOf(Feature.fromGeometry(Point.fromLngLat(selPt.longitude, selPt.latitude)))
+    } else emptyList()
 
-    val tailHaloFeatures = if (data.isDrawingMode && draftVerts.isNotEmpty()) {
-        val tail = draftVerts.last()
-        listOf(Feature.fromGeometry(Point.fromLngLat(tail.longitude, tail.latitude)))
+    val midpointFeatures = if (data.isEditRouteMode && data.showEditMidpoints && draftVerts.size >= 2) {
+        val out = mutableListOf<Feature>()
+        for (i in 0 until draftVerts.lastIndex) {
+            val a = draftVerts[i]
+            val b = draftVerts[i + 1]
+            if (GeoMath.haversineMeters(a, b) >= 1.5) {
+                val mid = GeoMath.midpointLatLng(a, b)
+                out.add(Feature.fromGeometry(Point.fromLngLat(mid.longitude, mid.latitude)))
+            }
+        }
+        out
+    } else emptyList()
+
+    val haloAnchor = when {
+        data.isDrawingMode && draftVerts.isNotEmpty() -> draftVerts.last()
+        data.showExtendPulseHalo && draftVerts.isNotEmpty() -> {
+            if (data.extendFromStartOrigin) draftVerts.first() else draftVerts.last()
+        }
+        else -> null
+    }
+    val tailHaloFeatures = if (haloAnchor != null) {
+        listOf(Feature.fromGeometry(Point.fromLngLat(haloAnchor.longitude, haloAnchor.latitude)))
     } else emptyList()
 
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_DRAFT_LINE)
         ?.setGeoJson(FeatureCollection.fromFeatures(draftLineFeatures))
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_DRAFT_SELECTION_RING)
+        ?.setGeoJson(FeatureCollection.fromFeatures(selectionRingFeatures))
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_DRAFT_DOTS)
         ?.setGeoJson(FeatureCollection.fromFeatures(draftDotFeatures))
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_DRAFT_MIDPOINTS)

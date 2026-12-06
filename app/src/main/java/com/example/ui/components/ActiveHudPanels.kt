@@ -22,6 +22,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddLocationAlt
@@ -49,6 +52,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -86,6 +90,8 @@ import com.example.ui.theme.TabularMonoMedium
 import com.example.ui.theme.TabularMonoSmall
 import com.example.viewmodel.DrawingInputMode
 import com.example.viewmodel.DrawingSession
+import com.example.viewmodel.EditRouteToolTab
+import com.example.viewmodel.ExtendDirection
 import com.example.viewmodel.OtdrSession
 import com.example.viewmodel.RepairPickSession
 import com.example.viewmodel.RoadMeasureSession
@@ -136,13 +142,44 @@ private fun TopInfoSurface(
 }
 
 @Composable
-internal fun TopDrawingInfoCard(session: DrawingSession) {
+private fun HudHeaderNavButton(
+    onClick: () -> Unit,
+    isBack: Boolean,
+    contentDescription: String,
+    testTag: String? = null
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier
+            .size(48.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Icon(
+            imageVector = if (isBack) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Close,
+            contentDescription = contentDescription,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp)
+        )
+    }
+}
+
+@Composable
+internal fun TopDrawingInfoCard(
+    session: DrawingSession,
+    onBack: () -> Unit = {}
+) {
     TopInfoSurface(testTag = "top_drawing_info_card") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            HudHeaderNavButton(
+                onClick = onBack,
+                isBack = true,
+                contentDescription = "Exit draw route",
+                testTag = "top_drawing_back_button"
+            )
             ColorSwatchDot(session.colorHex, size = 14.dp)
             Text(
                 text = "${session.name} (${session.coreCount})",
@@ -184,9 +221,9 @@ internal fun TopDrawingInfoCard(session: DrawingSession) {
         if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
             Text(
                 text = if (session.vertices.isEmpty()) {
-                    "Tap Point A on a road or snap crosshair"
+                    "Aim Point A on road @ Crosshair"
                 } else {
-                    "Tap Point B ahead to trace road curves"
+                    "Aim Point B ahead @ Crosshair to trace road curves"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -244,7 +281,10 @@ internal fun TopDrawingInfoCard(session: DrawingSession) {
 }
 
 @Composable
-internal fun TopRoadMeasureInfoCard(session: RoadMeasureSession) {
+internal fun TopRoadMeasureInfoCard(
+    session: RoadMeasureSession,
+    onBack: () -> Unit = {}
+) {
     TopInfoSurface(
         accentColor = SignalAmber,
         testTag = "top_road_measure_info_card"
@@ -254,6 +294,12 @@ internal fun TopRoadMeasureInfoCard(session: RoadMeasureSession) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            HudHeaderNavButton(
+                onClick = onBack,
+                isBack = true,
+                contentDescription = "Exit road measure",
+                testTag = "top_road_measure_back_button"
+            )
             ColorSwatchDot("#FFB300", size = 14.dp)
             Text(
                 text = "Auto-Road Measure",
@@ -263,7 +309,7 @@ internal fun TopRoadMeasureInfoCard(session: RoadMeasureSession) {
                 modifier = Modifier.weight(1f)
             )
             StatusBadgeChip(
-                text = if (session.pinnedAnchors.isEmpty()) "Tap Pin A" else "${session.pinnedAnchors.size} pins",
+                text = if (session.pinnedAnchors.isEmpty()) "Pin A" else "${session.pinnedAnchors.size} pins",
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             )
@@ -276,9 +322,9 @@ internal fun TopRoadMeasureInfoCard(session: RoadMeasureSession) {
         if (session.vertices.size < 2) {
             Text(
                 text = if (session.vertices.isEmpty()) {
-                    "Tap Pin A on a road or snap crosshair"
+                    "Aim Pin A on road @ Crosshair"
                 } else {
-                    "Tap Pin B ahead to trace road & calculate fiber"
+                    "Aim Pin B ahead @ Crosshair to calculate fiber"
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -345,56 +391,137 @@ internal fun TopRoadMeasureInfoCard(session: RoadMeasureSession) {
 }
 
 @Composable
-internal fun TopEditRouteInfoCard(edit: RouteEditSession) {
-    TopInfoSurface(testTag = "top_edit_route_info_card") {
+internal fun TopEditRouteInfoCard(
+    edit: RouteEditSession,
+    onBack: () -> Unit = {}
+) {
+    val selectedIdx = edit.selectedVertexIndex
+    val selectedMarkText = if (selectedIdx != null && selectedIdx in edit.vertices.indices) {
+        val mark = if (selectedIdx == 0) {
+            "0m Origin"
+        } else {
+            GeoMath.formatCompactMeters(edit.selectedChainageMeters ?: 0.0)
+        }
+        val dragBadge = if (edit.isDraggingVertex) " • Dragging" else ""
+        "Dot #$selectedIdx • $mark$dragBadge"
+    } else {
+        null
+    }
+
+    TopInfoSurface(
+        accentColor = if (edit.toolTab == EditRouteToolTab.EXTEND_LINE && edit.extendDirection == ExtendDirection.FROM_START) {
+            MaterialTheme.colorScheme.tertiary
+        } else null,
+        testTag = "top_edit_route_info_card"
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            HudHeaderNavButton(
+                onClick = onBack,
+                isBack = true,
+                contentDescription = "Exit edit route",
+                testTag = "top_edit_route_back_button"
+            )
             ColorSwatchDot(edit.route.colorHex, size = 14.dp)
             Text(
-                text = "Edit Dots: ${edit.route.name}",
+                text = "Edit: ${edit.route.name}",
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             StatusBadgeChip(
+                text = when {
+                    edit.toolTab == EditRouteToolTab.ADJUST_DOTS -> "ADJUST"
+                    edit.inputMode == DrawingInputMode.GPS_DRIVE && edit.gpsPaused -> "PAUSED"
+                    edit.inputMode == DrawingInputMode.GPS_DRIVE -> "DRIVE"
+                    edit.inputMode == DrawingInputMode.AUTO_ROAD -> "AUTO-ROAD"
+                    edit.extendDirection == ExtendDirection.FROM_START -> "EXTEND 0m"
+                    else -> "EXTEND"
+                },
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            StatusBadgeChip(
                 text = "${edit.vertices.size} dots",
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             )
-            RollingOdometerText(
-                text = GeoMath.formatCompactMeters(edit.physicalMeters),
-                style = TabularMonoMedium,
-                color = MaterialTheme.colorScheme.primary
-            )
         }
-        Text(
-            text = if (edit.selectedVertexIndex != null) {
-                "Dot #${edit.selectedVertexIndex + 1} selected"
-            } else {
-                "Tap a dot to select"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = when {
+                    edit.toolTab == EditRouteToolTab.ADJUST_DOTS -> {
+                        selectedMarkText ?: "Tap any dot to select/drag, or + to insert"
+                    }
+                    edit.extendDirection == ExtendDirection.FROM_START -> {
+                        "Extending from Dot #0 (0m Origin)"
+                    }
+                    else -> {
+                        "Extending from End (Tail)"
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (selectedMarkText != null && edit.toolTab == EditRouteToolTab.ADJUST_DOTS) {
+                        FontWeight.SemiBold
+                    } else {
+                        FontWeight.Normal
+                    }
+                ),
+                color = if (selectedMarkText != null && edit.toolTab == EditRouteToolTab.ADJUST_DOTS) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Column(horizontalAlignment = Alignment.End) {
+                RollingOdometerText(
+                    text = GeoMath.formatCompactMeters(edit.physicalMeters),
+                    style = TabularMonoMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "${GeoMath.formatCompactMeters(edit.opticalMeters)} opt",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
     }
 }
 
 @Composable
-internal fun TopEditPinInfoCard(pin: AssetPinEntity) {
+internal fun TopEditPinInfoCard(
+    pin: AssetPinEntity,
+    onBack: () -> Unit = {}
+) {
     val typeEnum = AssetType.entries.find { it.name == pin.assetType }
     val typeLabel = typeEnum?.shortCode ?: pin.assetType
     TopInfoSurface(testTag = "top_edit_pin_info_card") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            HudHeaderNavButton(
+                onClick = onBack,
+                isBack = true,
+                contentDescription = "Exit edit pin",
+                testTag = "top_edit_pin_back_button"
+            )
             StatusBadgeChip(
                 text = typeLabel,
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
@@ -417,7 +544,7 @@ internal fun TopEditPinInfoCard(pin: AssetPinEntity) {
             "Loop +${GeoMath.formatCompactMeters(pin.loopMeters)} • "
         } else ""
         Text(
-            text = "${loopText}Aim crosshair to move",
+            text = "${loopText}Aim crosshair & press Move Here",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -427,7 +554,10 @@ internal fun TopEditPinInfoCard(pin: AssetPinEntity) {
 }
 
 @Composable
-internal fun TopRepairPickInfoCard(session: RepairPickSession?) {
+internal fun TopRepairPickInfoCard(
+    session: RepairPickSession?,
+    onBack: () -> Unit = {}
+) {
     val currentType = session?.repairType ?: RepairType.POINT_SPLICE
     val statusLine = when {
         currentType == RepairType.REPLACED_SPAN && session?.pointA != null ->
@@ -444,8 +574,14 @@ internal fun TopRepairPickInfoCard(session: RepairPickSession?) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            HudHeaderNavButton(
+                onClick = onBack,
+                isBack = true,
+                contentDescription = "Exit repair snap",
+                testTag = "top_repair_back_button"
+            )
             Text(
                 text = "Snap Repair",
                 style = MaterialTheme.typography.titleSmall,
@@ -472,7 +608,8 @@ internal fun TopRepairPickInfoCard(session: RepairPickSession?) {
 @Composable
 internal fun TopOtdrInfoCard(
     otdr: OtdrSession,
-    gps: GpsTelemetry
+    gps: GpsTelemetry,
+    onBack: () -> Unit = {}
 ) {
     val pts = otdr.route.vertices.map { LatLngPoint(it.latitude, it.longitude) }
     val snap = if (gps.latitude != null && gps.longitude != null) {
@@ -496,8 +633,14 @@ internal fun TopOtdrInfoCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            HudHeaderNavButton(
+                onClick = onBack,
+                isBack = true,
+                contentDescription = "Exit OTDR locate",
+                testTag = "top_otdr_back_button"
+            )
             ColorSwatchDot(otdr.route.route.colorHex, size = 14.dp)
             Text(
                 text = "OTDR Locate • ${otdr.route.route.name}",
@@ -587,7 +730,10 @@ internal fun TopOtdrInfoCard(
 }
 
 @Composable
-internal fun TopRouteInspectionInfoCard(details: FiberRouteWithDetails) {
+internal fun TopRouteInspectionInfoCard(
+    details: FiberRouteWithDetails,
+    onClose: () -> Unit = {}
+) {
     val r = details.route
     val opticalMeters = GeoMath.physicalToOpticalMeters(r.totalPhysicalMeters, r.slackPercent) + details.totalLoopMeters
     val loopTag = if (details.totalLoopMeters > 0.0) {
@@ -598,7 +744,7 @@ internal fun TopRouteInspectionInfoCard(details: FiberRouteWithDetails) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ColorSwatchDot(r.colorHex, size = 16.dp)
             Text(
@@ -613,6 +759,12 @@ internal fun TopRouteInspectionInfoCard(details: FiberRouteWithDetails) {
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
             )
+            HudHeaderNavButton(
+                onClick = onClose,
+                isBack = false,
+                contentDescription = "Close route info",
+                testTag = "top_route_inspect_close_button"
+            )
         }
         Text(
             text = "Map: ${GeoMath.formatCompactMeters(r.totalPhysicalMeters)} • Optical: ${GeoMath.formatCompactMeters(opticalMeters)}$loopTag",
@@ -625,7 +777,10 @@ internal fun TopRouteInspectionInfoCard(details: FiberRouteWithDetails) {
 }
 
 @Composable
-internal fun TopPinInspectionInfoCard(pin: AssetPinEntity) {
+internal fun TopPinInspectionInfoCard(
+    pin: AssetPinEntity,
+    onClose: () -> Unit = {}
+) {
     val typeEnum = AssetType.entries.find { it.name == pin.assetType }
     val typeLabel = typeEnum?.shortCode ?: pin.assetType
     val photoIds = remember(pin.photoPaths) { PhotoAttachmentCodec.decode(pin.photoPaths) }
@@ -635,7 +790,7 @@ internal fun TopPinInspectionInfoCard(pin: AssetPinEntity) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             StatusBadgeChip(
                 text = typeLabel,
@@ -653,6 +808,12 @@ internal fun TopPinInspectionInfoCard(pin: AssetPinEntity) {
                 text = "@ ${GeoMath.formatCompactMeters(pin.chainageMeters)}",
                 style = TabularMonoSmall,
                 color = MaterialTheme.colorScheme.primary
+            )
+            HudHeaderNavButton(
+                onClick = onClose,
+                isBack = false,
+                contentDescription = "Close pin info",
+                testTag = "top_pin_inspect_close_button"
             )
         }
         val detailText = buildString {
@@ -692,7 +853,8 @@ internal fun TopPinInspectionInfoCard(pin: AssetPinEntity) {
 @Composable
 internal fun TopRepairInspectionInfoCard(
     repair: RepairLogEntity,
-    routeName: String
+    routeName: String,
+    onClose: () -> Unit = {}
 ) {
     val photoIds = remember(repair.photoPaths) { PhotoAttachmentCodec.decode(repair.photoPaths) }
     var viewerIndex by remember(repair.uuid) { mutableStateOf<Int?>(null) }
@@ -704,7 +866,7 @@ internal fun TopRepairInspectionInfoCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
                 text = "$routeName Repair",
@@ -717,6 +879,12 @@ internal fun TopRepairInspectionInfoCard(
                 text = "@ ${GeoMath.formatCompactMeters(repair.startChainageMeters)}",
                 style = TabularMonoSmall,
                 color = MaterialTheme.colorScheme.primary
+            )
+            HudHeaderNavButton(
+                onClick = onClose,
+                isBack = false,
+                contentDescription = "Close repair info",
+                testTag = "top_repair_inspect_close_button"
             )
         }
         Text(
@@ -900,6 +1068,43 @@ internal fun DrawingActionDock(
             MaterialTheme.colorScheme.secondary
         } else null
     ) {
+        // 1. TOP UTILITY STRIP (GPS Dot / Pause + Undo + Redo on top of card)
+        MiscUtilityStrip {
+            if (session.inputMode != DrawingInputMode.GPS_DRIVE) {
+                MiscActionButton(
+                    icon = Icons.Default.GpsFixed,
+                    label = "GPS Dot",
+                    onClick = onDropGps,
+                    testTag = "drop_dot_gps_button",
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                MiscActionButton(
+                    icon = if (session.gpsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                    label = if (session.gpsPaused) "Resume" else "Pause",
+                    selected = !session.gpsPaused,
+                    onClick = onTogglePause,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            MiscActionButton(
+                icon = Icons.AutoMirrored.Filled.Undo,
+                label = "Undo",
+                enabled = session.vertices.isNotEmpty(),
+                onClick = onUndo,
+                testTag = "drawing_undo_button",
+                modifier = Modifier.weight(1f)
+            )
+            MiscActionButton(
+                icon = Icons.AutoMirrored.Filled.Redo,
+                label = "Redo",
+                enabled = session.redoStack.isNotEmpty(),
+                onClick = onRedo,
+                testTag = "drawing_redo_button",
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         // Mode Toggle inside Draw Fiber Route HUD: Manual Dots | Auto-Road | GPS Drive
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val compactSegments = maxWidth < 340.dp
@@ -936,7 +1141,7 @@ internal fun DrawingActionDock(
             }
         }
 
-        // 1. PRIMARY ACTION
+        // 2. PRIMARY ACTION
         val dropInteraction = remember { MutableInteractionSource() }
         when (session.inputMode) {
             DrawingInputMode.MANUAL -> {
@@ -996,7 +1201,7 @@ internal fun DrawingActionDock(
             }
         }
 
-        // 2. SECONDARY ACTIONS
+        // 3. BOTTOM DISCARD / SAVE ROW
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1030,43 +1235,6 @@ internal fun DrawingActionDock(
                 Text("Save Route", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-
-        // 3. MISCELLANEOUS UTILITIES
-        MiscUtilityStrip {
-            if (session.inputMode != DrawingInputMode.GPS_DRIVE) {
-                MiscActionButton(
-                    icon = Icons.Default.GpsFixed,
-                    label = "GPS Dot",
-                    onClick = onDropGps,
-                    testTag = "drop_dot_gps_button",
-                    modifier = Modifier.weight(1f)
-                )
-            } else {
-                MiscActionButton(
-                    icon = if (session.gpsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                    label = if (session.gpsPaused) "Resume" else "Pause",
-                    selected = !session.gpsPaused,
-                    onClick = onTogglePause,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            MiscActionButton(
-                icon = Icons.AutoMirrored.Filled.Undo,
-                label = "Undo",
-                enabled = session.vertices.isNotEmpty(),
-                onClick = onUndo,
-                testTag = "drawing_undo_button",
-                modifier = Modifier.weight(1f)
-            )
-            MiscActionButton(
-                icon = Icons.AutoMirrored.Filled.Redo,
-                label = "Redo",
-                enabled = session.redoStack.isNotEmpty(),
-                onClick = onRedo,
-                testTag = "drawing_redo_button",
-                modifier = Modifier.weight(1f)
-            )
-        }
     }
 }
 
@@ -1078,6 +1246,7 @@ internal fun RoadMeasureActionDock(
     onCycleSlack: () -> Unit,
     onCycleLoopReserve: () -> Unit,
     onUndo: () -> Unit,
+    onRedo: () -> Unit = {},
     onClear: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -1085,6 +1254,51 @@ internal fun RoadMeasureActionDock(
         testTag = "road_measure_bottom_hud",
         accentColor = SignalAmber
     ) {
+        // 1. TOP UTILITY STRIP (Sag, Loop, Undo, Redo, Clear on top of card)
+        MiscUtilityStrip {
+            MiscActionButton(
+                icon = Icons.Default.Loop,
+                label = "Sag ${session.slackPercent.toInt()}%",
+                selected = session.slackPercent > 0.0,
+                onClick = onCycleSlack,
+                testTag = "measure_sag_button",
+                modifier = Modifier.weight(1f)
+            )
+            MiscActionButton(
+                icon = Icons.Default.AddLocationAlt,
+                label = if (session.loopReserveMeters > 0.0) "+${session.loopReserveMeters.toInt()}m" else "+Loop",
+                selected = session.loopReserveMeters > 0.0,
+                onClick = onCycleLoopReserve,
+                testTag = "measure_loop_button",
+                modifier = Modifier.weight(1f)
+            )
+            MiscActionButton(
+                icon = Icons.AutoMirrored.Filled.Undo,
+                label = "Undo",
+                enabled = session.vertices.isNotEmpty(),
+                onClick = onUndo,
+                testTag = "measure_undo_button",
+                modifier = Modifier.weight(1f)
+            )
+            MiscActionButton(
+                icon = Icons.AutoMirrored.Filled.Redo,
+                label = "Redo",
+                enabled = session.redoStack.isNotEmpty(),
+                onClick = onRedo,
+                testTag = "measure_redo_button",
+                modifier = Modifier.weight(1f)
+            )
+            MiscActionButton(
+                icon = Icons.Default.DeleteSweep,
+                label = "Clear",
+                enabled = session.vertices.isNotEmpty(),
+                tint = MaterialTheme.colorScheme.error,
+                onClick = onClear,
+                testTag = "measure_clear_button",
+                modifier = Modifier.weight(1f)
+            )
+        }
+
         val dropInteraction = remember { MutableInteractionSource() }
         Button(
             onClick = onDropPinCrosshair,
@@ -1123,7 +1337,7 @@ internal fun RoadMeasureActionDock(
                     .heightIn(min = 48.dp)
                     .testTag("close_road_measure_button")
             ) {
-                Text("Close", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Back", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             FilledTonalButton(
                 onClick = onUseAsRoute,
@@ -1140,72 +1354,439 @@ internal fun RoadMeasureActionDock(
                 Text("Use as Route", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-
-        MiscUtilityStrip {
-            MiscActionButton(
-                icon = Icons.Default.Loop,
-                label = "Sag ${session.slackPercent.toInt()}%",
-                selected = session.slackPercent > 0.0,
-                onClick = onCycleSlack,
-                testTag = "measure_sag_button",
-                modifier = Modifier.weight(1f)
-            )
-            MiscActionButton(
-                icon = Icons.Default.AddLocationAlt,
-                label = if (session.loopReserveMeters > 0.0) "+${session.loopReserveMeters.toInt()}m" else "+Loop",
-                selected = session.loopReserveMeters > 0.0,
-                onClick = onCycleLoopReserve,
-                testTag = "measure_loop_button",
-                modifier = Modifier.weight(1f)
-            )
-            MiscActionButton(
-                icon = Icons.AutoMirrored.Filled.Undo,
-                label = "Undo",
-                enabled = session.vertices.isNotEmpty(),
-                onClick = onUndo,
-                testTag = "measure_undo_button",
-                modifier = Modifier.weight(1f)
-            )
-            MiscActionButton(
-                icon = Icons.Default.DeleteSweep,
-                label = "Clear",
-                enabled = session.vertices.isNotEmpty(),
-                tint = MaterialTheme.colorScheme.error,
-                onClick = onClear,
-                testTag = "measure_clear_button",
-                modifier = Modifier.weight(1f)
-            )
-        }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EditRouteActionDock(
     edit: RouteEditSession,
+    onSwitchToolTab: (EditRouteToolTab) -> Unit,
+    onSetExtendDirection: (ExtendDirection) -> Unit,
+    onSwitchMode: (DrawingInputMode) -> Unit,
+    onTogglePause: () -> Unit,
+    onDropCrosshair: () -> Unit,
+    onDropGps: () -> Unit,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onSelectPrevDot: () -> Unit,
+    onSelectNextDot: () -> Unit,
     onMoveHere: () -> Unit,
     onDeleteDot: () -> Unit,
     onFlipOrigin: () -> Unit,
     onCancel: () -> Unit,
     onSave: () -> Unit
 ) {
-    val hasDot = edit.selectedVertexIndex != null
-    BottomActionDockContainer(testTag = "edit_route_bottom_hud") {
-        // 1. PRIMARY ACTION
-        Button(
-            onClick = onSave,
-            shape = CircleShape,
-            contentPadding = CompactButtonPadding,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 50.dp)
-                .testTag("save_edit_route_button")
-        ) {
-            Icon(Icons.Default.Check, contentDescription = null)
-            Spacer(Modifier.width(6.dp))
-            Text("Save Dots", maxLines = 1, overflow = TextOverflow.Ellipsis)
+    val selectedIdx = edit.selectedVertexIndex
+    val hasDot = selectedIdx != null && selectedIdx in edit.vertices.indices
+    val canDelete = hasDot && edit.vertices.size > 2
+    val isFromStart = edit.extendDirection == ExtendDirection.FROM_START
+    val selectedLabel = if (hasDot && selectedIdx != null) {
+        val mark = if (selectedIdx == 0) {
+            "0m Origin"
+        } else {
+            GeoMath.formatCompactMeters(edit.selectedChainageMeters ?: 0.0)
+        }
+        "Dot #$selectedIdx • $mark"
+    } else {
+        "No dot selected (${edit.vertices.size} dots)"
+    }
+
+    BottomActionDockContainer(
+        testTag = "edit_route_bottom_hud",
+        accentColor = when {
+            edit.toolTab == EditRouteToolTab.EXTEND_LINE && isFromStart -> MaterialTheme.colorScheme.tertiary
+            edit.toolTab == EditRouteToolTab.EXTEND_LINE && edit.inputMode == DrawingInputMode.AUTO_ROAD -> MaterialTheme.colorScheme.secondary
+            else -> null
+        }
+    ) {
+        // 1. TOP UTILITY STRIP
+        MiscUtilityStrip {
+            if (edit.toolTab == EditRouteToolTab.EXTEND_LINE) {
+                if (edit.inputMode != DrawingInputMode.GPS_DRIVE) {
+                    MiscActionButton(
+                        icon = Icons.Default.GpsFixed,
+                        label = "GPS Dot",
+                        onClick = onDropGps,
+                        testTag = "edit_drop_dot_gps_button",
+                        modifier = Modifier.weight(1f)
+                    )
+                } else {
+                    MiscActionButton(
+                        icon = if (edit.gpsPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                        label = if (edit.gpsPaused) "Resume" else "Pause",
+                        selected = !edit.gpsPaused,
+                        onClick = onTogglePause,
+                        testTag = "edit_gps_pause_button",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+            MiscActionButton(
+                icon = Icons.AutoMirrored.Filled.Undo,
+                label = "Undo",
+                enabled = edit.undoHistory.isNotEmpty(),
+                onClick = onUndo,
+                testTag = "edit_undo_button",
+                modifier = Modifier.weight(1f)
+            )
+            MiscActionButton(
+                icon = Icons.AutoMirrored.Filled.Redo,
+                label = "Redo",
+                enabled = edit.redoHistory.isNotEmpty(),
+                onClick = onRedo,
+                testTag = "edit_redo_button",
+                modifier = Modifier.weight(1f)
+            )
+            MiscActionButton(
+                icon = Icons.Default.SwapHoriz,
+                label = "Flip 0m",
+                onClick = onFlipOrigin,
+                testTag = "flip_origin_button",
+                modifier = Modifier.weight(1f)
+            )
         }
 
-        // 2. SECONDARY ACTIONS
+        // 2. PRIMARY SUB-MODE TABS (Adjust Dots | Extend Line)
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("edit_tool_tab_row")
+        ) {
+            val tabItems = listOf(
+                Triple(EditRouteToolTab.ADJUST_DOTS, "Adjust Dots", "edit_tab_adjust_dots"),
+                Triple(EditRouteToolTab.EXTEND_LINE, "Extend Line", "edit_tab_extend_line")
+            )
+            tabItems.forEachIndexed { index, (tab, label, tag) ->
+                SegmentedButton(
+                    selected = edit.toolTab == tab,
+                    onClick = { onSwitchToolTab(tab) },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = tabItems.size),
+                    icon = {},
+                    modifier = Modifier.testTag(tag)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        if (edit.toolTab == EditRouteToolTab.ADJUST_DOTS) {
+            // 3A. ADJUST DOTS: STEPPER + DRAG/INSERT HINT
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = onSelectPrevDot,
+                            enabled = edit.vertices.isNotEmpty(),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("edit_prev_dot_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = "Previous dot"
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = selectedLabel,
+                                style = TabularMonoSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (hasDot) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Drag dot on map or tap + to insert",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onSelectNextDot,
+                            enabled = edit.vertices.isNotEmpty(),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("edit_next_dot_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "Next dot"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 3B. SNAP SELECTED DOT HERE + DELETE SELECTED DOT
+            val snapInteraction = remember { MutableInteractionSource() }
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val wideLayout = maxWidth >= 420.dp
+                if (wideLayout) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onMoveHere,
+                            enabled = hasDot,
+                            shape = CircleShape,
+                            interactionSource = snapInteraction,
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .heightIn(min = 48.dp)
+                                .tactilePressScale(snapInteraction)
+                                .testTag("edit_move_dot_button")
+                        ) {
+                            Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Snap Selected Dot Here", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onDeleteDot,
+                            enabled = canDelete,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (canDelete) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("edit_delete_dot_button")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Delete Selected Dot", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = onMoveHere,
+                            enabled = hasDot,
+                            shape = CircleShape,
+                            interactionSource = snapInteraction,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .tactilePressScale(snapInteraction)
+                                .testTag("edit_move_dot_button")
+                        ) {
+                            Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Snap Selected Dot Here", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onDeleteDot,
+                            enabled = canDelete,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (canDelete) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("edit_delete_dot_button")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Delete Selected Dot", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        } else {
+            // 4A. EXTEND LINE: DIRECTION SELECTOR (From End (Tail) vs From Start (0m Origin))
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val compactDir = maxWidth < 340.dp
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_extend_direction_row")
+                ) {
+                    val dirItems = listOf(
+                        Triple(
+                            ExtendDirection.FROM_END,
+                            if (compactDir) "End (Tail)" else "From End (Tail)",
+                            "edit_extend_from_end"
+                        ),
+                        Triple(
+                            ExtendDirection.FROM_START,
+                            if (compactDir) "Start (0m)" else "From Start (0m Origin)",
+                            "edit_extend_from_start"
+                        )
+                    )
+                    dirItems.forEachIndexed { index, (dir, label, tag) ->
+                        SegmentedButton(
+                            selected = edit.extendDirection == dir,
+                            onClick = { onSetExtendDirection(dir) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = dirItems.size),
+                            icon = {},
+                            modifier = Modifier.testTag(tag)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = if (compactDir) 11.sp else 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4B. EXTEND INPUT MODE SWITCHER (Manual Dots | Auto-Road | GPS Drive)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val compactSegments = maxWidth < 340.dp
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_mode_toggle_row")
+                ) {
+                    val modeItems = listOf(
+                        Triple(DrawingInputMode.MANUAL, if (compactSegments) "Manual" else "Manual Dots", "edit_mode_manual"),
+                        Triple(DrawingInputMode.AUTO_ROAD, "Auto-Road", "edit_mode_auto_road"),
+                        Triple(DrawingInputMode.GPS_DRIVE, if (compactSegments) "Drive" else "GPS Drive", "edit_mode_gps_drive")
+                    )
+                    modeItems.forEachIndexed { index, (mode, label, tag) ->
+                        SegmentedButton(
+                            selected = edit.inputMode == mode,
+                            onClick = { onSwitchMode(mode) },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = modeItems.size),
+                            icon = {},
+                            modifier = Modifier.testTag(tag)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = if (compactSegments) 11.sp else 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4C. PRIMARY EXTEND ACTION BUTTON (plus tap-on-map works too)
+            val addInteraction = remember { MutableInteractionSource() }
+            when (edit.inputMode) {
+                DrawingInputMode.MANUAL -> {
+                    Button(
+                        onClick = onDropCrosshair,
+                        shape = CircleShape,
+                        interactionSource = addInteraction,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .tactilePressScale(addInteraction)
+                            .testTag("edit_drop_dot_crosshair_button")
+                    ) {
+                        Icon(Icons.Default.AddLocationAlt, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (isFromStart) "Prepend Dot @ Crosshair (or Tap Map)"
+                            else "Drop Dot @ Crosshair (or Tap Map)",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                DrawingInputMode.AUTO_ROAD -> {
+                    Button(
+                        onClick = onDropCrosshair,
+                        shape = CircleShape,
+                        interactionSource = addInteraction,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondary,
+                            contentColor = MaterialTheme.colorScheme.onSecondary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .tactilePressScale(addInteraction)
+                            .testTag("edit_drop_dot_crosshair_button")
+                    ) {
+                        Icon(Icons.Default.Route, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            when {
+                                edit.vertices.isEmpty() -> "Snap Point A @ Crosshair"
+                                isFromStart -> "Trace Road to 0m @ Crosshair"
+                                else -> "Trace Road @ Crosshair"
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                DrawingInputMode.GPS_DRIVE -> {
+                    Button(
+                        onClick = onDropGps,
+                        shape = CircleShape,
+                        interactionSource = addInteraction,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .tactilePressScale(addInteraction)
+                            .testTag("edit_force_gps_dot_button")
+                    ) {
+                        Icon(Icons.Default.GpsFixed, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (isFromStart) "Force Prepend GPS Dot" else "Force Drop GPS Dot",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+
+        // 5. BOTTOM BACK / SAVE ROW
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1214,40 +1795,30 @@ internal fun EditRouteActionDock(
                 onClick = onCancel,
                 shape = CircleShape,
                 contentPadding = CompactButtonPadding,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("cancel_edit_route_button")
             ) {
-                Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Back", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             FilledTonalButton(
-                onClick = onMoveHere,
+                onClick = onSave,
                 shape = CircleShape,
                 contentPadding = CompactButtonPadding,
-                enabled = hasDot,
-                modifier = Modifier.weight(1.3f).heightIn(min = 48.dp)
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                ),
+                modifier = Modifier
+                    .weight(1.4f)
+                    .heightIn(min = 48.dp)
+                    .testTag("save_edit_route_button")
             ) {
-                Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Move Here", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Save Dots", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-        }
-
-        // 3. MISCELLANEOUS UTILITIES
-        MiscUtilityStrip {
-            MiscActionButton(
-                icon = Icons.Default.SwapHoriz,
-                label = "Flip 0m",
-                onClick = onFlipOrigin,
-                testTag = "flip_origin_button",
-                modifier = Modifier.weight(1f)
-            )
-            MiscActionButton(
-                icon = Icons.Default.Delete,
-                label = "Del Dot",
-                enabled = hasDot,
-                tint = MaterialTheme.colorScheme.error,
-                onClick = onDeleteDot,
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }

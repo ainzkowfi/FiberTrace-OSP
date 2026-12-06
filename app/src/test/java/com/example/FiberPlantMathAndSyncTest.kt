@@ -550,4 +550,32 @@ class FiberPlantMathAndSyncTest {
         val decodedWisp = GeoJsonSyncConverter.decodeGeoJsonOrWisp(wispJson) as SyncDecodeResult.Success
         assertEquals("osp_1.jpg|osp_3.jpg", decodedWisp.bundle.pins.first().photoPaths)
     }
+
+    @Test
+    fun dotOverlapGuardPreventsDuplicateDotsAndSupportsMoveIgnoreIndex() {
+        val existing = listOf(
+            LatLngPoint(8.500000, 125.970000),
+            LatLngPoint(8.500500, 125.970000) // ~55.6m north
+        )
+        // ~0.5m away from existing[0] -> rejected
+        val nearStart = LatLngPoint(8.500004, 125.970002)
+        assertTrue(GeoMath.isTooCloseToExisting(nearStart, existing))
+
+        // When moving existing[0] slightly (<2m from its old position), ignoreIndex = 0 permits it
+        assertFalse(GeoMath.isTooCloseToExisting(nearStart, existing, ignoreIndex = 0))
+
+        // Still rejects if moving existing[0] within <2m of existing[1]
+        val nearSecond = LatLngPoint(8.500503, 125.970001)
+        assertTrue(GeoMath.isTooCloseToExisting(nearSecond, existing, ignoreIndex = 0))
+
+        // Batch filtering removes candidates close to existing AND internal near-duplicates
+        val farPoint1 = LatLngPoint(8.501000, 125.970000)
+        val duplicateOfFar1 = LatLngPoint(8.501003, 125.970002)
+        val farPoint2 = LatLngPoint(8.501500, 125.970000)
+        val filtered = GeoMath.filterNonOverlappingBatch(
+            candidates = listOf(nearStart, farPoint1, duplicateOfFar1, farPoint2),
+            existing = existing
+        )
+        assertEquals(listOf(farPoint1, farPoint2), filtered)
+    }
 }

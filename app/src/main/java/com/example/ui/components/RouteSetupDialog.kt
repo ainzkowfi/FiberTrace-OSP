@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EditLocationAlt
@@ -48,6 +49,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -172,6 +174,7 @@ fun RouteSetupDialog(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -190,8 +193,19 @@ fun RouteSetupDialog(
                         }
                         Text(
                             text = if (isEditing) "Edit Fiber Route" else "New Fiber Route",
-                            style = MaterialTheme.typography.headlineSmall
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("close_route_setup_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close route setup")
+                        }
                     }
 
                     if (editingRoute != null) {
@@ -498,6 +512,7 @@ fun AssetPinDialog(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -532,6 +547,14 @@ fun AssetPinDialog(
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
+                        }
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("close_asset_pin_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close pin dialog")
                         }
                     }
 
@@ -889,6 +912,7 @@ fun EditPinMetadataDialog(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -906,9 +930,20 @@ fun EditPinMetadataDialog(
                             }
                         }
                         Text(
-                            if (isLoopPin) "Edit Loop" else "Edit Pin",
-                            style = MaterialTheme.typography.headlineSmall
+                            text = if (isLoopPin) "Edit Loop" else "Edit Pin",
+                            style = MaterialTheme.typography.headlineSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("close_edit_pin_dialog_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Close edit pin")
+                        }
                     }
                     OutlinedTextField(
                         value = label,

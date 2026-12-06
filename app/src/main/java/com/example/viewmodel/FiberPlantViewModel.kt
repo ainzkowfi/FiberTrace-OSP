@@ -133,12 +133,42 @@ data class RoadMeasureSession(
         get() = if (estimatedSpans == 0) 0 else estimatedSpans + 1
 }
 
+enum class EditRouteToolTab {
+    ADJUST_DOTS,
+    EXTEND_LINE
+}
+
+enum class ExtendDirection {
+    FROM_END,
+    FROM_START
+}
+
+data class RouteEditSnapshot(
+    val vertices: List<LatLngPoint>,
+    val selectedVertexIndex: Int?
+)
+
 data class RouteEditSession(
     val route: FiberRouteEntity,
     val vertices: List<LatLngPoint>,
-    val selectedVertexIndex: Int? = null
+    val selectedVertexIndex: Int? = null,
+    val toolTab: EditRouteToolTab = EditRouteToolTab.ADJUST_DOTS,
+    val extendDirection: ExtendDirection = ExtendDirection.FROM_END,
+    val inputMode: DrawingInputMode = DrawingInputMode.MANUAL,
+    val gpsPaused: Boolean = false,
+    val gpsFilterState: SmartGpsDriveFilter.BufferState = SmartGpsDriveFilter.BufferState(),
+    val lastGpsDropPoint: LatLngPoint? = null,
+    val lastGpsDropBearing: Double? = null,
+    val preDragSnapshot: RouteEditSnapshot? = null,
+    val isDraggingVertex: Boolean = false,
+    val undoHistory: List<RouteEditSnapshot> = emptyList(),
+    val redoHistory: List<RouteEditSnapshot> = emptyList()
 ) {
     val physicalMeters: Double get() = GeoMath.polylineLengthMeters(vertices)
+    val opticalMeters: Double get() = GeoMath.physicalToOpticalMeters(physicalMeters, route.slackPercent)
+    val vertexChainages: List<Double> get() = GeoMath.cumulativeChainages(vertices)
+    val selectedChainageMeters: Double?
+        get() = selectedVertexIndex?.let { vertexChainages.getOrNull(it) }
 }
 
 data class PinEditSession(
@@ -581,6 +611,15 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                 preferencesRepository.setLastCamera(resolvedLat, resolvedLng, resolvedZoom)
             }
         }.onFailure { err ->
+            if (entry.sourceType != OfflineMapSourceType.ASSET && entry.id != DefaultAgusanDelSurMap.id) {
+                lastLoadedMapId = DefaultAgusanDelSurMap.id
+                preferencesRepository.setActiveMap(DefaultAgusanDelSurMap.id)
+                mountOfflineMap(
+                    entry = DefaultAgusanDelSurMap,
+                    moveCameraToBounds = true
+                )
+                return
+            }
             soundEffects.play(SoundCue.ERROR_ALERT)
             transient.value = transient.value.copy(
                 statusFeedback = feedback("PMTiles load failed: ${err.message ?: "Invalid file"}", FeedbackTone.ERROR)
@@ -638,15 +677,44 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun centerOnGps() {
-        val gps = uiState.value.gpsTelemetry
-        if (gps.latitude != null && gps.longitude != null) {
+        resolveGpsAndSnap(autoZoom = 16.5) { pt, _ ->
             soundEffects.play(SoundCue.TAP_TICK)
-            issueCameraMove(gps.latitude, gps.longitude, 16.5)
-        } else {
-            soundEffects.play(SoundCue.ERROR_ALERT)
             transient.value = transient.value.copy(
-                statusFeedback = feedback("Waiting for GPS satellite fix...", FeedbackTone.WARNING)
+                statusFeedback = feedback(
+                    "Centered on GPS (${String.format(java.util.Locale.US, "%.5f, %.5f", pt.latitude, pt.longitude)})",
+                    FeedbackTone.INFO
+                )
             )
+        }
+    }
+
+    private fun resolveGpsAndSnap(
+        autoZoom: Double = maxOf(latestCameraZoom, 16.5),
+        onResolved: (LatLngPoint, GpsTelemetry) -> Unit
+    ) {
+        val current = uiState.value.gpsTelemetry
+        if (current.latitude != null && current.longitude != null) {
+            val pt = LatLngPoint(current.latitude, current.longitude)
+            issueCameraMove(pt.latitude, pt.longitude, autoZoom)
+            onResolved(pt, current)
+            return
+        }
+
+        locationTracker.refreshBestKnownLocation { refreshed ->
+            viewModelScope.launch {
+                val lat = refreshed.latitude
+                val lng = refreshed.longitude
+                if (lat != null && lng != null) {
+                    val pt = LatLngPoint(lat, lng)
+                    issueCameraMove(lat, lng, autoZoom)
+                    onResolved(pt, refreshed)
+                } else {
+                    soundEffects.play(SoundCue.ERROR_ALERT)
+                    transient.value = transient.value.copy(
+                        statusFeedback = feedback("Waiting for GPS satellite fix...", FeedbackTone.WARNING)
+                    )
+                }
+            }
         }
     }
 
@@ -658,6 +726,30 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             selectedRouteUuid = routeDetails.route.uuid,
             selectedPin = null,
             selectedRepair = null,
+            anchorBubble = null,
+            showPlantManagerSheet = false
+        )
+    }
+
+    fun focusOnPin(pin: AssetPinEntity) {
+        soundEffects.play(SoundCue.TAP_TICK)
+        issueCameraMove(pin.latitude, pin.longitude, maxOf(latestCameraZoom, 16.5))
+        transient.value = transient.value.copy(
+            selectedPin = pin,
+            selectedRouteUuid = null,
+            selectedRepair = null,
+            anchorBubble = null,
+            showPlantManagerSheet = false
+        )
+    }
+
+    fun focusOnRepair(repair: RepairLogEntity) {
+        soundEffects.play(SoundCue.TAP_TICK)
+        issueCameraMove(repair.startLat, repair.startLng, maxOf(latestCameraZoom, 16.5))
+        transient.value = transient.value.copy(
+            selectedRepair = repair,
+            selectedPin = null,
+            selectedRouteUuid = null,
             anchorBubble = null,
             showPlantManagerSheet = false
         )
@@ -827,8 +919,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     "Loaded ${prefillVertices.size} measured road dots into $cleanName"
                 } else {
                     when (inputMode) {
-                        DrawingInputMode.MANUAL -> "Tap map or Drop Dot button to place poles"
-                        DrawingInputMode.AUTO_ROAD -> "Auto-Road: tap Point A, then Point B along road"
+                        DrawingInputMode.MANUAL -> "Aim crosshair & press Drop Dot, or use GPS Dot"
+                        DrawingInputMode.AUTO_ROAD -> "Auto-Road: aim Point A, then Point B @ Crosshair"
                         DrawingInputMode.GPS_DRIVE -> "GPS Drive active (5m min move • 2.5m RDP filter)"
                     }
                 },
@@ -840,34 +932,23 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun switchDrawingInputMode(inputMode: DrawingInputMode) {
         val session = transient.value.drawingSession ?: return
         soundEffects.play(SoundCue.TAP_TICK)
-        val committedSession = if (inputMode == DrawingInputMode.GPS_DRIVE) {
-            session.copy(
-                inputMode = inputMode,
-                gpsFilterState = SmartGpsDriveFilter.BufferState(
-                    prefixVertices = session.vertices,
-                    rawBuffer = emptyList(),
-                    lastAcceptedPoint = null
-                )
+        val committedSession = session.copy(
+            inputMode = inputMode,
+            gpsFilterState = SmartGpsDriveFilter.BufferState(
+                prefixVertices = session.vertices,
+                rawBuffer = emptyList(),
+                lastAcceptedPoint = null
             )
-        } else {
-            session.copy(
-                inputMode = inputMode,
-                gpsFilterState = SmartGpsDriveFilter.BufferState(
-                    prefixVertices = session.vertices,
-                    rawBuffer = emptyList(),
-                    lastAcceptedPoint = null
-                )
-            )
-        }
+        )
         transient.value = transient.value.copy(
             drawingSession = committedSession,
             statusFeedback = feedback(
                 when (inputMode) {
                     DrawingInputMode.MANUAL -> "Switched to Manual Dot Placement"
                     DrawingInputMode.AUTO_ROAD -> if (session.vertices.isEmpty()) {
-                        "Auto-Road: tap Point A, then Point B along road"
+                        "Auto-Road: aim Point A @ Crosshair, then Point B"
                     } else {
-                        "Auto-Road: tap Point B ahead to follow road"
+                        "Auto-Road: aim Point B ahead & press Trace Road"
                     }
                     DrawingInputMode.GPS_DRIVE -> "GPS Drive Auto-Record (5m move • 2.5m RDP)"
                 },
@@ -894,14 +975,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun dropDotAtGps() {
-        val gps = uiState.value.gpsTelemetry
-        if (gps.latitude != null && gps.longitude != null) {
-            appendDrawingVertex(LatLngPoint(gps.latitude, gps.longitude))
-        } else {
-            soundEffects.play(SoundCue.ERROR_ALERT)
-            transient.value = transient.value.copy(
-                statusFeedback = feedback("No GPS fix available", FeedbackTone.WARNING)
-            )
+        resolveGpsAndSnap { pt, _ ->
+            appendDrawingVertex(pt)
         }
     }
 
@@ -926,8 +1001,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = listOf(chosen))
                 ),
                 statusFeedback = feedback(
-                    if (snap.isSnapped) "Point A locked on road — tap Point B ahead"
-                    else "Point A placed off-road — tap Point B ahead",
+                    if (snap.isSnapped) "Point A locked on road — aim Point B @ Crosshair"
+                    else "Point A placed off-road — aim Point B @ Crosshair",
                     FeedbackTone.INFO
                 ),
                 visualBurst = nextBurst(FeedbackTone.INFO)
@@ -957,9 +1032,17 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
             when (result) {
                 is RoadRouteResult.RoadPath -> {
-                    val toAppend = result.points
-                        .dropWhile { GeoMath.haversineMeters(it, pointA) < 1.5 }
+                    val rawBatch = result.points
+                        .dropWhile { GeoMath.haversineMeters(it, pointA) < GeoMath.MIN_DOT_SPACING_METERS }
                         .ifEmpty { listOf(result.snappedEnd) }
+                    val toAppend = GeoMath.filterNonOverlappingBatch(rawBatch, latest.vertices)
+                    if (toAppend.isEmpty()) {
+                        soundEffects.play(SoundCue.ERROR_ALERT)
+                        transient.value = transient.value.copy(
+                            statusFeedback = feedback("Target overlaps an existing dot (<2m) — aim farther", FeedbackTone.WARNING)
+                        )
+                        return@launch
+                    }
                     val nextVertices = latest.vertices + toAppend
                     soundEffects.play(SoundCue.DROP_DOT)
                     transient.value = transient.value.copy(
@@ -978,6 +1061,13 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
                 is RoadRouteResult.FallbackStraight -> {
+                    if (GeoMath.isTooCloseToExisting(target, latest.vertices)) {
+                        soundEffects.play(SoundCue.ERROR_ALERT)
+                        transient.value = transient.value.copy(
+                            statusFeedback = feedback("Dot too close (<2m) to existing dot", FeedbackTone.WARNING)
+                        )
+                        return@launch
+                    }
                     val nextVertices = latest.vertices + target
                     soundEffects.play(SoundCue.DROP_DOT)
                     _toastEvents.tryEmit(result.reason)
@@ -999,48 +1089,109 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
     private fun handleGpsDriveUpdate(gps: GpsTelemetry) {
         val t = transient.value
-        if (t.mode != MapInteractionMode.DRAWING) return
-        val session = t.drawingSession ?: return
-        if (session.inputMode != DrawingInputMode.GPS_DRIVE || session.gpsPaused) return
         val lat = gps.latitude ?: return
         val lng = gps.longitude ?: return
         val currentPt = LatLngPoint(lat, lng)
 
-        val currentFilter = if (session.gpsFilterState.prefixVertices.isEmpty() &&
-            session.gpsFilterState.rawBuffer.isEmpty() &&
-            session.vertices.isNotEmpty()
-        ) {
-            SmartGpsDriveFilter.BufferState(
-                prefixVertices = session.vertices,
-                lastAcceptedPoint = session.lastGpsDropPoint
+        if (t.mode == MapInteractionMode.DRAWING) {
+            val session = t.drawingSession ?: return
+            if (session.inputMode != DrawingInputMode.GPS_DRIVE || session.gpsPaused) return
+
+            val currentFilter = if (session.gpsFilterState.prefixVertices.isEmpty() &&
+                session.gpsFilterState.rawBuffer.isEmpty() &&
+                session.vertices.isNotEmpty()
+            ) {
+                SmartGpsDriveFilter.BufferState(
+                    prefixVertices = session.vertices,
+                    lastAcceptedPoint = session.lastGpsDropPoint
+                )
+            } else {
+                session.gpsFilterState
+            }
+
+            if (GeoMath.isTooCloseToExisting(currentPt, session.vertices)) return
+            val (nextFilter, accepted) = SmartGpsDriveFilter.step(currentFilter, currentPt)
+            if (!accepted) return
+
+            val nextVertices = nextFilter.allVertices
+            val newBearing = session.lastGpsDropPoint?.let { GeoMath.bearingDegrees(it, currentPt) }
+                ?: gps.effectiveBearing.toDouble()
+            soundEffects.play(SoundCue.DROP_DOT)
+            transient.value = t.copy(
+                drawingSession = session.copy(
+                    vertices = nextVertices,
+                    redoStack = emptyList(),
+                    undoBatchSizes = List(nextVertices.size) { 1 },
+                    redoBatchSizes = emptyList(),
+                    gpsFilterState = nextFilter,
+                    lastGpsDropPoint = currentPt,
+                    lastGpsDropBearing = newBearing
+                ),
+                visualBurst = nextBurst(FeedbackTone.INFO)
             )
-        } else {
-            session.gpsFilterState
+            return
         }
 
-        val (nextFilter, accepted) = SmartGpsDriveFilter.step(currentFilter, currentPt)
-        if (!accepted) return
+        if (t.mode == MapInteractionMode.EDIT_ROUTE) {
+            val edit = t.routeEditSession ?: return
+            if (edit.toolTab != EditRouteToolTab.EXTEND_LINE ||
+                edit.inputMode != DrawingInputMode.GPS_DRIVE ||
+                edit.gpsPaused
+            ) return
 
-        val nextVertices = nextFilter.allVertices
-        val newBearing = session.lastGpsDropPoint?.let { GeoMath.bearingDegrees(it, currentPt) }
-            ?: gps.effectiveBearing.toDouble()
-        soundEffects.play(SoundCue.DROP_DOT)
-        transient.value = t.copy(
-            drawingSession = session.copy(
-                vertices = nextVertices,
-                redoStack = emptyList(),
-                undoBatchSizes = List(nextVertices.size) { 1 },
-                redoBatchSizes = emptyList(),
-                gpsFilterState = nextFilter,
-                lastGpsDropPoint = currentPt,
-                lastGpsDropBearing = newBearing
-            ),
-            visualBurst = nextBurst(FeedbackTone.INFO)
-        )
+            val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+            val currentFilter = if (edit.gpsFilterState.prefixVertices.isEmpty() &&
+                edit.gpsFilterState.rawBuffer.isEmpty() &&
+                edit.vertices.isNotEmpty()
+            ) {
+                SmartGpsDriveFilter.BufferState(
+                    prefixVertices = edit.vertices,
+                    lastAcceptedPoint = edit.lastGpsDropPoint,
+                    isPrepend = isPrepend
+                )
+            } else if (edit.gpsFilterState.isPrepend != isPrepend) {
+                SmartGpsDriveFilter.BufferState(
+                    prefixVertices = edit.vertices,
+                    lastAcceptedPoint = edit.lastGpsDropPoint,
+                    isPrepend = isPrepend
+                )
+            } else {
+                edit.gpsFilterState
+            }
+
+            if (GeoMath.isTooCloseToExisting(currentPt, edit.vertices)) return
+            val (nextFilter, accepted) = SmartGpsDriveFilter.step(currentFilter, currentPt)
+            if (!accepted) return
+
+            val snapshot = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
+            val nextVertices = nextFilter.allVertices
+            val newBearing = edit.lastGpsDropPoint?.let { GeoMath.bearingDegrees(it, currentPt) }
+                ?: gps.effectiveBearing.toDouble()
+            soundEffects.play(SoundCue.DROP_DOT)
+            transient.value = t.copy(
+                routeEditSession = edit.copy(
+                    vertices = nextVertices,
+                    selectedVertexIndex = if (isPrepend) 0 else nextVertices.lastIndex,
+                    gpsFilterState = nextFilter,
+                    lastGpsDropPoint = currentPt,
+                    lastGpsDropBearing = newBearing,
+                    undoHistory = (edit.undoHistory + snapshot).takeLast(50),
+                    redoHistory = emptyList()
+                ),
+                visualBurst = nextBurst(FeedbackTone.INFO)
+            )
+        }
     }
 
     private fun appendDrawingVertex(pt: LatLngPoint) {
         val session = transient.value.drawingSession ?: return
+        if (GeoMath.isTooCloseToExisting(pt, session.vertices)) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Dot too close (<2m) to existing dot — move crosshair", FeedbackTone.WARNING)
+            )
+            return
+        }
         val nextVertices = session.vertices + pt
         soundEffects.play(SoundCue.DROP_DOT)
         transient.value = transient.value.copy(
@@ -1164,7 +1315,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             drawingSession = null,
             pendingMeasureVerticesForNewRoute = null,
             roadMeasureSession = RoadMeasureSession(slackPercent = 3.0),
-            statusFeedback = feedback("Road Measure: tap Pin A, then Pin B along road", FeedbackTone.INFO)
+            statusFeedback = feedback("Road Measure: aim Pin A & press Drop Pin @ Crosshair", FeedbackTone.INFO)
         )
     }
 
@@ -1203,8 +1354,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     redoBatchSizes = emptyList()
                 ),
                 statusFeedback = feedback(
-                    if (snap.isSnapped) "Pin A locked — tap Pin B ahead to calculate fiber"
-                    else "Pin A placed off-road — tap Pin B ahead",
+                    if (snap.isSnapped) "Pin A locked — aim Pin B ahead @ Crosshair"
+                    else "Pin A placed off-road — aim Pin B @ Crosshair",
                     FeedbackTone.INFO
                 ),
                 visualBurst = nextBurst(FeedbackTone.INFO)
@@ -1234,9 +1385,17 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
 
             when (result) {
                 is RoadRouteResult.RoadPath -> {
-                    val toAppend = result.points
-                        .dropWhile { GeoMath.haversineMeters(it, pointA) < 1.5 }
+                    val rawBatch = result.points
+                        .dropWhile { GeoMath.haversineMeters(it, pointA) < GeoMath.MIN_DOT_SPACING_METERS }
                         .ifEmpty { listOf(result.snappedEnd) }
+                    val toAppend = GeoMath.filterNonOverlappingBatch(rawBatch, latest.vertices)
+                    if (toAppend.isEmpty()) {
+                        soundEffects.play(SoundCue.ERROR_ALERT)
+                        transient.value = transient.value.copy(
+                            statusFeedback = feedback("Pin B overlaps an existing dot (<2m) — aim farther", FeedbackTone.WARNING)
+                        )
+                        return@launch
+                    }
                     val updated = latest.copy(
                         vertices = latest.vertices + toAppend,
                         pinnedAnchors = latest.pinnedAnchors + toAppend.last(),
@@ -1256,6 +1415,13 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
                 is RoadRouteResult.FallbackStraight -> {
+                    if (GeoMath.isTooCloseToExisting(target, latest.vertices)) {
+                        soundEffects.play(SoundCue.ERROR_ALERT)
+                        transient.value = transient.value.copy(
+                            statusFeedback = feedback("Pin too close (<2m) to existing dot", FeedbackTone.WARNING)
+                        )
+                        return@launch
+                    }
                     val updated = latest.copy(
                         vertices = latest.vertices + target,
                         pinnedAnchors = latest.pinnedAnchors + target,
@@ -1375,22 +1541,6 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         )
     }
 
-    private fun handleRoadMeasureTap(
-        tap: LatLngPoint,
-        roadPolylinesProvider: ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)? = null
-    ) {
-        val session = transient.value.roadMeasureSession ?: return
-        val hitRadius = zoomTapToleranceMeters(latestCameraZoom, tap.latitude, dpRadius = 16.0)
-        val verts = session.vertices
-        if (verts.isNotEmpty() && GeoMath.haversineMeters(tap, verts.last()) <= hitRadius) {
-            undoRoadMeasurePin()
-            return
-        }
-        val pointA = verts.lastOrNull() ?: tap
-        val roads = roadPolylinesProvider?.invoke(pointA, tap).orEmpty()
-        handleRoadMeasureTarget(tap, roads)
-    }
-
     // --- Map Tap Handling ---
 
     fun onMapTap(
@@ -1401,14 +1551,13 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val state = uiState.value
         when (state.mode) {
             MapInteractionMode.IDLE -> handleIdleMapTap(tap, screenPoint, state)
-            MapInteractionMode.DRAWING -> handleDrawingMapTap(tap, roadPolylinesProvider)
-            MapInteractionMode.ROAD_MEASURE -> handleRoadMeasureTap(tap, roadPolylinesProvider)
-            MapInteractionMode.EDIT_ROUTE -> handleEditRouteTap(tap)
-            MapInteractionMode.EDIT_PIN -> handleEditPinTap(tap)
-            MapInteractionMode.REPAIR_PICK -> handleRepairPickTap(tap)
-            MapInteractionMode.OTDR_LOCATE -> {
-                // During OTDR Locate, map taps remain non-destructive; allow tapping nearby repairs/pins? Keep isolated!
-            }
+            MapInteractionMode.EDIT_ROUTE -> handleEditRouteMapTap(tap, roadPolylinesProvider)
+            // In other active modes, keep explicit crosshair & GPS HUD buttons as the source of truth
+            MapInteractionMode.DRAWING,
+            MapInteractionMode.ROAD_MEASURE,
+            MapInteractionMode.EDIT_PIN,
+            MapInteractionMode.REPAIR_PICK,
+            MapInteractionMode.OTDR_LOCATE -> Unit
         }
     }
 
@@ -1503,55 +1652,6 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private fun zoomTapToleranceMeters(zoom: Double, lat: Double, dpRadius: Double = 16.0): Double {
-        val cosLat = kotlin.math.cos(Math.toRadians(lat)).coerceAtLeast(0.1)
-        val metersPerDp = (156_543.03392 * cosLat) / Math.pow(2.0, zoom.coerceIn(5.0, 21.0))
-        return (dpRadius * metersPerDp).coerceIn(3.5, 120.0)
-    }
-
-    /**
-     * Strict "Last-Dot Only" Tap-Undo Rule:
-     * Only the most recently placed dot (orderIndex == lastIndex) responds to a map tap as Undo.
-     * Tapping any earlier dot (0 to N-2) is strictly ignored during drawing.
-     */
-    private fun handleDrawingMapTap(
-        tap: LatLngPoint,
-        roadPolylinesProvider: ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)? = null
-    ) {
-        val session = transient.value.drawingSession ?: return
-        if (session.inputMode == DrawingInputMode.GPS_DRIVE) return
-
-        val hitRadius = zoomTapToleranceMeters(latestCameraZoom, tap.latitude, dpRadius = 16.0)
-        val verts = session.vertices
-        if (verts.isNotEmpty()) {
-            val lastIdx = verts.lastIndex
-            val distToLast = GeoMath.haversineMeters(tap, verts[lastIdx])
-            if (distToLast <= hitRadius) {
-                undoDrawingDot()
-                return
-            }
-            // Strictly ignore taps on any earlier vertex (0 .. lastIndex - 1)
-            val tappedEarlier = (0 until lastIdx).any { idx ->
-                GeoMath.haversineMeters(tap, verts[idx]) <= hitRadius
-            }
-            if (tappedEarlier) {
-                soundEffects.play(SoundCue.ERROR_ALERT)
-                transient.value = transient.value.copy(
-                    statusFeedback = feedback("Earlier pole locked — only last dot can tap-undo", FeedbackTone.WARNING)
-                )
-                return
-            }
-        }
-
-        if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
-            val pointA = verts.lastOrNull() ?: tap
-            val roads = roadPolylinesProvider?.invoke(pointA, tap).orEmpty()
-            handleAutoRoadTarget(tap, roads)
-        } else {
-            appendDrawingVertex(tap)
-        }
-    }
-
     // --- Selection & Visibility ---
 
     fun selectRouteFromCorridorBubble(routeUuid: String) {
@@ -1613,10 +1713,11 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // --- Isolated Edit Mode ---
+    // --- Isolated Edit Mode (Adjust Dots + Extend From Start/End) ---
 
     fun startEditRoute(details: FiberRouteWithDetails) {
         soundEffects.play(SoundCue.TAP_TICK)
+        val initialVerts = details.vertices.map { LatLngPoint(it.latitude, it.longitude) }
         transient.value = transient.value.copy(
             mode = MapInteractionMode.EDIT_ROUTE,
             selectedRouteUuid = details.route.uuid,
@@ -1626,55 +1727,613 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             showPlantManagerSheet = false,
             routeEditSession = RouteEditSession(
                 route = details.route,
-                vertices = details.vertices.map { LatLngPoint(it.latitude, it.longitude) },
-                selectedVertexIndex = null
+                vertices = initialVerts,
+                selectedVertexIndex = if (initialVerts.isNotEmpty()) 0 else null,
+                toolTab = EditRouteToolTab.ADJUST_DOTS,
+                extendDirection = ExtendDirection.FROM_END,
+                inputMode = DrawingInputMode.MANUAL,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = initialVerts)
             ),
-            statusFeedback = feedback("Tap your dot to select, then tap map or Move Here", FeedbackTone.INFO)
+            statusFeedback = feedback("Tap any dot to select/drag, or tap + to insert", FeedbackTone.INFO)
         )
     }
 
-    private fun handleEditRouteTap(tap: LatLngPoint) {
+    fun switchEditRouteToolTab(toolTab: EditRouteToolTab) {
         val edit = transient.value.routeEditSession ?: return
-        val hitRadius = zoomTapToleranceMeters(latestCameraZoom, tap.latitude, dpRadius = 24.0)
-
-        // 1. Check if tapping an existing user vertex dot (strictly user dots only — never insert midpoints)
-        val nearestVertex = edit.vertices.withIndex().minByOrNull { (_, pt) ->
-            GeoMath.haversineMeters(tap, pt)
+        if (edit.toolTab == toolTab) return
+        soundEffects.play(SoundCue.TAP_TICK)
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+        val nextSel = when (toolTab) {
+            EditRouteToolTab.ADJUST_DOTS -> edit.selectedVertexIndex ?: if (edit.vertices.isNotEmpty()) 0 else null
+            EditRouteToolTab.EXTEND_LINE -> if (edit.vertices.isEmpty()) null else if (isPrepend) 0 else edit.vertices.lastIndex
         }
-        if (nearestVertex != null && GeoMath.haversineMeters(tap, nearestVertex.value) <= hitRadius) {
-            soundEffects.play(SoundCue.TAP_TICK)
-            val newSel = if (edit.selectedVertexIndex == nearestVertex.index) null else nearestVertex.index
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                toolTab = toolTab,
+                selectedVertexIndex = nextSel,
+                preDragSnapshot = null,
+                isDraggingVertex = false,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(
+                    prefixVertices = edit.vertices,
+                    isPrepend = isPrepend
+                ),
+                lastGpsDropPoint = null
+            ),
+            statusFeedback = feedback(
+                when (toolTab) {
+                    EditRouteToolTab.ADJUST_DOTS -> "Adjust Dots: drag selected dot, tap + to split, or Snap Here"
+                    EditRouteToolTab.EXTEND_LINE -> if (isPrepend) {
+                        "Extend from Start (0m Origin): tap map, Crosshair, or GPS"
+                    } else {
+                        "Extend from End (Tail): tap map, Crosshair, or GPS"
+                    }
+                },
+                FeedbackTone.INFO
+            )
+        )
+    }
+
+    fun setEditExtendDirection(direction: ExtendDirection) {
+        val edit = transient.value.routeEditSession ?: return
+        if (edit.extendDirection == direction) return
+        soundEffects.play(SoundCue.TAP_TICK)
+        val isPrepend = direction == ExtendDirection.FROM_START
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                extendDirection = direction,
+                selectedVertexIndex = if (edit.vertices.isEmpty()) null else if (isPrepend) 0 else edit.vertices.lastIndex,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(
+                    prefixVertices = edit.vertices,
+                    isPrepend = isPrepend
+                ),
+                lastGpsDropPoint = null
+            ),
+            statusFeedback = feedback(
+                if (isPrepend) {
+                    "Extending from Dot #0 (0m Origin) — new dots become 0m"
+                } else {
+                    "Extending from End (Tail) — new dots append to end"
+                },
+                FeedbackTone.INFO
+            )
+        )
+    }
+
+    fun switchEditRouteInputMode(inputMode: DrawingInputMode) {
+        val edit = transient.value.routeEditSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                inputMode = inputMode,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(
+                    prefixVertices = edit.vertices,
+                    rawBuffer = emptyList(),
+                    lastAcceptedPoint = null,
+                    isPrepend = isPrepend
+                )
+            ),
+            statusFeedback = feedback(
+                when (inputMode) {
+                    DrawingInputMode.MANUAL -> "Extend Mode: Manual (tap map or Drop @ Crosshair)"
+                    DrawingInputMode.AUTO_ROAD -> "Extend Mode: Auto-Road (tap road or Trace @ Crosshair)"
+                    DrawingInputMode.GPS_DRIVE -> "Extend Mode: GPS Drive Auto-Record (5m move • 2.5m RDP)"
+                },
+                FeedbackTone.INFO
+            )
+        )
+    }
+
+    fun toggleEditGpsDrivePause() {
+        val edit = transient.value.routeEditSession ?: return
+        soundEffects.play(SoundCue.TAP_TICK)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(gpsPaused = !edit.gpsPaused)
+        )
+    }
+
+    private fun handleEditRouteMapTap(
+        tap: LatLngPoint,
+        roadPolylinesProvider: ((LatLngPoint, LatLngPoint) -> List<List<LatLngPoint>>)?
+    ) {
+        val edit = transient.value.routeEditSession ?: return
+        if (edit.toolTab == EditRouteToolTab.EXTEND_LINE) {
+            if (edit.inputMode == DrawingInputMode.AUTO_ROAD) {
+                val anchor = if (edit.extendDirection == ExtendDirection.FROM_START) {
+                    edit.vertices.firstOrNull()
+                } else {
+                    edit.vertices.lastOrNull()
+                }
+                val roads = if (anchor != null) {
+                    roadPolylinesProvider?.invoke(anchor, tap).orEmpty()
+                } else {
+                    roadPolylinesProvider?.invoke(tap, tap).orEmpty()
+                }
+                handleEditAutoRoadTarget(tap, roads)
+            } else {
+                addEditVertexInExtendDirection(tap)
+            }
+            return
+        }
+
+        // Fallback spatial selection in ADJUST_DOTS when pixel hit callback was not invoked directly
+        val tapToleranceMeters = (32.0 * (15.0 / latestCameraZoom.coerceIn(10.0, 19.0))).coerceIn(10.0, 75.0)
+        var bestVertexIdx = -1
+        var bestVertexDist = Double.MAX_VALUE
+        edit.vertices.forEachIndexed { idx, pt ->
+            val d = GeoMath.haversineMeters(tap, pt)
+            if (d < bestVertexDist) {
+                bestVertexDist = d
+                bestVertexIdx = idx
+            }
+        }
+        if (bestVertexIdx >= 0 && bestVertexDist <= tapToleranceMeters) {
+            selectEditVertexAt(bestVertexIdx)
+            return
+        }
+
+        var bestMidAfter = -1
+        var bestMidDist = Double.MAX_VALUE
+        for (i in 0 until edit.vertices.lastIndex) {
+            val mid = GeoMath.midpointLatLng(edit.vertices[i], edit.vertices[i + 1])
+            val d = GeoMath.haversineMeters(tap, mid)
+            if (d < bestMidDist) {
+                bestMidDist = d
+                bestMidAfter = i
+            }
+        }
+        if (bestMidAfter >= 0 && bestMidDist <= tapToleranceMeters * 0.85) {
+            insertEditMidpoint(bestMidAfter)
+        }
+    }
+
+    fun selectEditVertexAt(index: Int) {
+        val edit = transient.value.routeEditSession ?: return
+        if (index !in edit.vertices.indices) return
+        soundEffects.play(SoundCue.TAP_TICK)
+        val chainages = edit.vertexChainages
+        val mark = if (index == 0) "0m Origin" else GeoMath.formatCompactMeters(chainages.getOrElse(index) { 0.0 })
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                selectedVertexIndex = index,
+                preDragSnapshot = null,
+                isDraggingVertex = false
+            ),
+            statusFeedback = feedback("Selected Dot #$index • $mark", FeedbackTone.INFO)
+        )
+    }
+
+    fun insertEditMidpoint(afterIndex: Int) {
+        val edit = transient.value.routeEditSession ?: return
+        if (afterIndex !in 0 until edit.vertices.lastIndex) return
+        val a = edit.vertices[afterIndex]
+        val b = edit.vertices[afterIndex + 1]
+        if (GeoMath.haversineMeters(a, b) < 1.5) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
             transient.value = transient.value.copy(
-                routeEditSession = edit.copy(selectedVertexIndex = newSel)
+                statusFeedback = feedback("Segment too short (<1.5m) to insert a dot", FeedbackTone.WARNING)
+            )
+            return
+        }
+        val mid = GeoMath.midpointLatLng(a, b)
+        val snapshot = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
+        val updated = edit.vertices.toMutableList().apply { add(afterIndex + 1, mid) }
+        val newIdx = afterIndex + 1
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+        soundEffects.play(SoundCue.DROP_DOT)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                vertices = updated,
+                selectedVertexIndex = newIdx,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = updated, isPrepend = isPrepend),
+                undoHistory = (edit.undoHistory + snapshot).takeLast(50),
+                redoHistory = emptyList()
+            ),
+            statusFeedback = feedback("Inserted Dot #$newIdx between #$afterIndex and #${afterIndex + 1}", FeedbackTone.SUCCESS),
+            visualBurst = nextBurst(FeedbackTone.INFO)
+        )
+    }
+
+    fun startDraggingEditVertex(index: Int) {
+        val edit = transient.value.routeEditSession ?: return
+        if (edit.toolTab != EditRouteToolTab.ADJUST_DOTS || index !in edit.vertices.indices) return
+        val snapshot = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                selectedVertexIndex = index,
+                preDragSnapshot = snapshot,
+                isDraggingVertex = true
+            )
+        )
+    }
+
+    fun previewDragEditVertex(point: LatLngPoint) {
+        val edit = transient.value.routeEditSession ?: return
+        if (!edit.isDraggingVertex) return
+        val idx = edit.selectedVertexIndex ?: return
+        if (idx !in edit.vertices.indices) return
+        val updated = edit.vertices.toMutableList()
+        updated[idx] = point
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(vertices = updated)
+        )
+    }
+
+    fun finishDragEditVertex(cancelled: Boolean = false) {
+        val edit = transient.value.routeEditSession ?: return
+        val snap = edit.preDragSnapshot
+        val idx = edit.selectedVertexIndex
+        if (!edit.isDraggingVertex || snap == null || idx == null || idx !in edit.vertices.indices) {
+            if (edit.isDraggingVertex || edit.preDragSnapshot != null) {
+                transient.value = transient.value.copy(
+                    routeEditSession = edit.copy(preDragSnapshot = null, isDraggingVertex = false)
+                )
+            }
+            return
+        }
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+        if (cancelled) {
+            transient.value = transient.value.copy(
+                routeEditSession = edit.copy(
+                    vertices = snap.vertices,
+                    selectedVertexIndex = snap.selectedVertexIndex,
+                    preDragSnapshot = null,
+                    isDraggingVertex = false,
+                    gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = snap.vertices, isPrepend = isPrepend)
+                )
             )
             return
         }
 
-        // 2. If a user dot is selected, tapping the map moves ONLY that dot
-        if (edit.selectedVertexIndex != null) {
-            soundEffects.play(SoundCue.DROP_DOT)
-            val updated = edit.vertices.toMutableList()
-            updated[edit.selectedVertexIndex] = tap
+        val movedPt = edit.vertices[idx]
+        if (GeoMath.isTooCloseToExisting(movedPt, edit.vertices, ignoreIndex = idx)) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
             transient.value = transient.value.copy(
-                routeEditSession = edit.copy(vertices = updated),
+                routeEditSession = edit.copy(
+                    vertices = snap.vertices,
+                    selectedVertexIndex = idx,
+                    preDragSnapshot = null,
+                    isDraggingVertex = false,
+                    gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = snap.vertices, isPrepend = isPrepend)
+                ),
+                statusFeedback = feedback("Dot too close (<2m) to another dot — reverted", FeedbackTone.WARNING)
+            )
+            return
+        }
+
+        val movedDistance = GeoMath.haversineMeters(snap.vertices[idx], movedPt)
+        if (movedDistance < 0.05) {
+            transient.value = transient.value.copy(
+                routeEditSession = edit.copy(
+                    vertices = snap.vertices,
+                    preDragSnapshot = null,
+                    isDraggingVertex = false
+                )
+            )
+            return
+        }
+
+        soundEffects.play(SoundCue.DROP_DOT)
+        val chainageText = if (idx == 0) {
+            "0m Origin"
+        } else {
+            GeoMath.formatCompactMeters(edit.vertexChainages.getOrElse(idx) { 0.0 })
+        }
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                preDragSnapshot = null,
+                isDraggingVertex = false,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = edit.vertices, isPrepend = isPrepend),
+                undoHistory = (edit.undoHistory + snap).takeLast(50),
+                redoHistory = emptyList()
+            ),
+            statusFeedback = feedback("Moved Dot #$idx • $chainageText", FeedbackTone.SUCCESS),
+            visualBurst = nextBurst(FeedbackTone.INFO)
+        )
+    }
+
+    fun dropEditDotAtCrosshair(roadPolylines: List<List<LatLngPoint>> = emptyList()) {
+        val edit = transient.value.routeEditSession ?: return
+        if (edit.inputMode == DrawingInputMode.AUTO_ROAD) {
+            handleEditAutoRoadTarget(latestCameraCenter, roadPolylines)
+        } else {
+            addEditVertexInExtendDirection(latestCameraCenter)
+        }
+    }
+
+    fun dropEditDotAtGps() {
+        resolveGpsAndSnap { pt, _ ->
+            addEditVertexInExtendDirection(pt)
+        }
+    }
+
+    private fun addEditVertexInExtendDirection(pt: LatLngPoint) {
+        val edit = transient.value.routeEditSession ?: return
+        if (GeoMath.isTooCloseToExisting(pt, edit.vertices)) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Dot too close (<2m) to existing dot — move target", FeedbackTone.WARNING)
+            )
+            return
+        }
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+        val snapshot = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
+        val nextVertices = if (isPrepend) listOf(pt) + edit.vertices else edit.vertices + pt
+        val nextSel = if (isPrepend) 0 else nextVertices.lastIndex
+        soundEffects.play(SoundCue.DROP_DOT)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                vertices = nextVertices,
+                selectedVertexIndex = nextSel,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(
+                    prefixVertices = nextVertices,
+                    isPrepend = isPrepend
+                ),
+                lastGpsDropPoint = if (edit.inputMode == DrawingInputMode.GPS_DRIVE) pt else edit.lastGpsDropPoint,
+                undoHistory = (edit.undoHistory + snapshot).takeLast(50),
+                redoHistory = emptyList()
+            ),
+            statusFeedback = if (isPrepend) {
+                feedback("Prepended new Dot #0 (0m Origin) • ${GeoMath.formatCompactMeters(GeoMath.polylineLengthMeters(nextVertices))}", FeedbackTone.SUCCESS)
+            } else {
+                feedback("Appended Dot #$nextSel • ${GeoMath.formatCompactMeters(GeoMath.polylineLengthMeters(nextVertices))}", FeedbackTone.SUCCESS)
+            },
+            visualBurst = nextBurst(FeedbackTone.INFO)
+        )
+    }
+
+    private fun handleEditAutoRoadTarget(
+        target: LatLngPoint,
+        roadPolylines: List<List<LatLngPoint>>
+    ) {
+        val edit = transient.value.routeEditSession ?: return
+        val direction = edit.extendDirection
+        val isPrepend = direction == ExtendDirection.FROM_START
+
+        if (edit.vertices.isEmpty()) {
+            val snap = RoadNetworkRouter.snapSinglePoint(target, roadPolylines)
+            val chosen = if (snap.isSnapped) snap.point else target
+            val snapshot = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
+            soundEffects.play(SoundCue.DROP_DOT)
+            transient.value = transient.value.copy(
+                routeEditSession = edit.copy(
+                    vertices = listOf(chosen),
+                    selectedVertexIndex = 0,
+                    gpsFilterState = SmartGpsDriveFilter.BufferState(
+                        prefixVertices = listOf(chosen),
+                        isPrepend = isPrepend
+                    ),
+                    undoHistory = (edit.undoHistory + snapshot).takeLast(50),
+                    redoHistory = emptyList()
+                ),
                 visualBurst = nextBurst(FeedbackTone.INFO)
             )
-        } else {
-            soundEffects.play(SoundCue.TAP_TICK)
-            transient.value = transient.value.copy(
-                statusFeedback = feedback("Tap one of your white route dots first to select & move it", FeedbackTone.INFO)
-            )
+            return
         }
+
+        val anchor = if (isPrepend) edit.vertices.first() else edit.vertices.last()
+        val expectedUuid = edit.route.uuid
+        val expectedCount = edit.vertices.size
+
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) {
+                if (isPrepend) {
+                    RoadNetworkRouter.findShortestPath(
+                        pointA = target,
+                        pointB = anchor,
+                        roadPolylines = roadPolylines
+                    )
+                } else {
+                    RoadNetworkRouter.findShortestPath(
+                        pointA = anchor,
+                        pointB = target,
+                        roadPolylines = roadPolylines
+                    )
+                }
+            }
+            val latest = transient.value.routeEditSession ?: return@launch
+            if (transient.value.mode != MapInteractionMode.EDIT_ROUTE ||
+                latest.route.uuid != expectedUuid ||
+                latest.vertices.size != expectedCount ||
+                latest.extendDirection != direction
+            ) {
+                return@launch
+            }
+
+            when (result) {
+                is RoadRouteResult.RoadPath -> {
+                    val toInsert = if (isPrepend) {
+                        val rawBatch = result.points
+                            .dropLastWhile { GeoMath.haversineMeters(it, anchor) < GeoMath.MIN_DOT_SPACING_METERS }
+                            .ifEmpty { listOf(result.snappedStart) }
+                        GeoMath.filterNonOverlappingBatch(rawBatch, latest.vertices)
+                    } else {
+                        val rawBatch = result.points
+                            .dropWhile { GeoMath.haversineMeters(it, anchor) < GeoMath.MIN_DOT_SPACING_METERS }
+                            .ifEmpty { listOf(result.snappedEnd) }
+                        GeoMath.filterNonOverlappingBatch(rawBatch, latest.vertices)
+                    }
+                    if (toInsert.isEmpty()) {
+                        soundEffects.play(SoundCue.ERROR_ALERT)
+                        transient.value = transient.value.copy(
+                            statusFeedback = feedback("Target overlaps an existing dot (<2m)", FeedbackTone.WARNING)
+                        )
+                        return@launch
+                    }
+                    val snapshot = RouteEditSnapshot(latest.vertices, latest.selectedVertexIndex)
+                    val nextVertices = if (isPrepend) toInsert + latest.vertices else latest.vertices + toInsert
+                    val nextSel = if (isPrepend) 0 else nextVertices.lastIndex
+                    soundEffects.play(SoundCue.DROP_DOT)
+                    transient.value = transient.value.copy(
+                        routeEditSession = latest.copy(
+                            vertices = nextVertices,
+                            selectedVertexIndex = nextSel,
+                            gpsFilterState = SmartGpsDriveFilter.BufferState(
+                                prefixVertices = nextVertices,
+                                isPrepend = isPrepend
+                            ),
+                            undoHistory = (latest.undoHistory + snapshot).takeLast(50),
+                            redoHistory = emptyList()
+                        ),
+                        statusFeedback = feedback(
+                            if (isPrepend) {
+                                "Prepended +${toInsert.size} road dots to 0m Origin (${GeoMath.formatCompactMeters(result.pathMeters)})"
+                            } else {
+                                "Road traced +${toInsert.size} dots (${GeoMath.formatCompactMeters(result.pathMeters)})"
+                            },
+                            FeedbackTone.SUCCESS
+                        ),
+                        visualBurst = nextBurst(FeedbackTone.SUCCESS)
+                    )
+                }
+                is RoadRouteResult.FallbackStraight -> {
+                    if (GeoMath.isTooCloseToExisting(target, latest.vertices)) {
+                        soundEffects.play(SoundCue.ERROR_ALERT)
+                        transient.value = transient.value.copy(
+                            statusFeedback = feedback("Dot too close (<2m) to existing dot", FeedbackTone.WARNING)
+                        )
+                        return@launch
+                    }
+                    val snapshot = RouteEditSnapshot(latest.vertices, latest.selectedVertexIndex)
+                    val nextVertices = if (isPrepend) listOf(target) + latest.vertices else latest.vertices + target
+                    val nextSel = if (isPrepend) 0 else nextVertices.lastIndex
+                    soundEffects.play(SoundCue.DROP_DOT)
+                    _toastEvents.tryEmit(result.reason)
+                    transient.value = transient.value.copy(
+                        routeEditSession = latest.copy(
+                            vertices = nextVertices,
+                            selectedVertexIndex = nextSel,
+                            gpsFilterState = SmartGpsDriveFilter.BufferState(
+                                prefixVertices = nextVertices,
+                                isPrepend = isPrepend
+                            ),
+                            undoHistory = (latest.undoHistory + snapshot).takeLast(50),
+                            redoHistory = emptyList()
+                        ),
+                        statusFeedback = feedback(result.reason, FeedbackTone.WARNING),
+                        visualBurst = nextBurst(FeedbackTone.WARNING)
+                    )
+                }
+            }
+        }
+    }
+
+    fun undoEditDot() {
+        val edit = transient.value.routeEditSession ?: return
+        val prev = edit.undoHistory.lastOrNull() ?: return
+        val redoSnap = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+        soundEffects.play(SoundCue.UNDO_STEP)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                vertices = prev.vertices,
+                selectedVertexIndex = prev.selectedVertexIndex,
+                preDragSnapshot = null,
+                isDraggingVertex = false,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(
+                    prefixVertices = prev.vertices,
+                    isPrepend = isPrepend
+                ),
+                undoHistory = edit.undoHistory.dropLast(1),
+                redoHistory = (edit.redoHistory + redoSnap).takeLast(50)
+            )
+        )
+    }
+
+    fun redoEditDot() {
+        val edit = transient.value.routeEditSession ?: return
+        val next = edit.redoHistory.lastOrNull() ?: return
+        val undoSnap = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+        soundEffects.play(SoundCue.DROP_DOT)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(
+                vertices = next.vertices,
+                selectedVertexIndex = next.selectedVertexIndex,
+                preDragSnapshot = null,
+                isDraggingVertex = false,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(
+                    prefixVertices = next.vertices,
+                    isPrepend = isPrepend
+                ),
+                undoHistory = (edit.undoHistory + undoSnap).takeLast(50),
+                redoHistory = edit.redoHistory.dropLast(1)
+            ),
+            visualBurst = nextBurst(FeedbackTone.INFO)
+        )
+    }
+
+    fun selectPreviousEditVertex() {
+        val edit = transient.value.routeEditSession ?: return
+        if (edit.vertices.isEmpty()) return
+        soundEffects.play(SoundCue.TAP_TICK)
+        val nextIdx = when (val cur = edit.selectedVertexIndex) {
+            null -> edit.vertices.lastIndex
+            0 -> edit.vertices.lastIndex
+            else -> cur - 1
+        }
+        val pt = edit.vertices[nextIdx]
+        issueCameraMove(pt.latitude, pt.longitude)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(selectedVertexIndex = nextIdx)
+        )
+    }
+
+    fun selectNextEditVertex() {
+        val edit = transient.value.routeEditSession ?: return
+        if (edit.vertices.isEmpty()) return
+        soundEffects.play(SoundCue.TAP_TICK)
+        val nextIdx = when (val cur = edit.selectedVertexIndex) {
+            null -> 0
+            edit.vertices.lastIndex -> 0
+            else -> cur + 1
+        }
+        val pt = edit.vertices[nextIdx]
+        issueCameraMove(pt.latitude, pt.longitude)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(selectedVertexIndex = nextIdx)
+        )
+    }
+
+    fun clearSelectedEditVertex() {
+        val edit = transient.value.routeEditSession ?: return
+        if (edit.selectedVertexIndex == null) return
+        soundEffects.play(SoundCue.TAP_TICK)
+        transient.value = transient.value.copy(
+            routeEditSession = edit.copy(selectedVertexIndex = null)
+        )
     }
 
     fun moveSelectedEditVertexToCrosshair() {
         val edit = transient.value.routeEditSession ?: return
         val idx = edit.selectedVertexIndex ?: return
+        val target = latestCameraCenter
+        if (GeoMath.isTooCloseToExisting(target, edit.vertices, ignoreIndex = idx)) {
+            soundEffects.play(SoundCue.ERROR_ALERT)
+            transient.value = transient.value.copy(
+                statusFeedback = feedback("Dot too close (<2m) to another dot — move crosshair", FeedbackTone.WARNING)
+            )
+            return
+        }
         soundEffects.play(SoundCue.DROP_DOT)
+        val snapshot = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
         val updated = edit.vertices.toMutableList()
-        updated[idx] = latestCameraCenter
+        updated[idx] = target
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
+        val updatedSession = edit.copy(
+            vertices = updated,
+            gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = updated, isPrepend = isPrepend),
+            undoHistory = (edit.undoHistory + snapshot).takeLast(50),
+            redoHistory = emptyList()
+        )
+        val chainageText = if (idx == 0) {
+            "0m Origin"
+        } else {
+            GeoMath.formatCompactMeters(updatedSession.vertexChainages.getOrElse(idx) { 0.0 })
+        }
         transient.value = transient.value.copy(
-            routeEditSession = edit.copy(vertices = updated),
+            routeEditSession = updatedSession,
+            statusFeedback = feedback("Snapped Dot #$idx • $chainageText", FeedbackTone.SUCCESS),
             visualBurst = nextBurst(FeedbackTone.INFO)
         )
     }
@@ -1690,20 +2349,40 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
         soundEffects.play(SoundCue.UNDO_STEP)
+        val snapshot = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
         val updated = edit.vertices.toMutableList().apply { removeAt(idx) }
+        val nextSel = idx.coerceAtMost(updated.lastIndex)
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
         transient.value = transient.value.copy(
-            routeEditSession = edit.copy(vertices = updated, selectedVertexIndex = null),
-            statusFeedback = feedback("Removed vertex dot", FeedbackTone.DELETE)
+            routeEditSession = edit.copy(
+                vertices = updated,
+                selectedVertexIndex = nextSel,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = updated, isPrepend = isPrepend),
+                undoHistory = (edit.undoHistory + snapshot).takeLast(50),
+                redoHistory = emptyList()
+            ),
+            statusFeedback = feedback(
+                if (idx == 0) "Deleted Dot #0 — Dot #0 shifted to new 0m Origin"
+                else "Deleted Dot #$idx",
+                FeedbackTone.DELETE
+            )
         )
     }
 
     fun flipEditRouteOrigin() {
         val edit = transient.value.routeEditSession ?: return
         soundEffects.play(SoundCue.TAP_TICK)
+        val snapshot = RouteEditSnapshot(edit.vertices, edit.selectedVertexIndex)
+        val reversed = edit.vertices.reversed()
+        val mappedSel = edit.selectedVertexIndex?.let { reversed.lastIndex - it }
+        val isPrepend = edit.extendDirection == ExtendDirection.FROM_START
         transient.value = transient.value.copy(
             routeEditSession = edit.copy(
-                vertices = edit.vertices.reversed(),
-                selectedVertexIndex = null
+                vertices = reversed,
+                selectedVertexIndex = mappedSel,
+                gpsFilterState = SmartGpsDriveFilter.BufferState(prefixVertices = reversed, isPrepend = isPrepend),
+                undoHistory = (edit.undoHistory + snapshot).takeLast(50),
+                redoHistory = emptyList()
             ),
             statusFeedback = feedback("Flipped 0m origin direction", FeedbackTone.INFO)
         )
@@ -1822,12 +2501,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             selectedRepair = null,
             showPlantManagerSheet = false,
             pinEditSession = PinEditSession(pin),
-            statusFeedback = feedback("Tap map or Move Pin Here to reposition ${pin.label}", FeedbackTone.INFO)
+            statusFeedback = feedback("Aim crosshair & press Move Here to reposition ${pin.label}", FeedbackTone.INFO)
         )
-    }
-
-    private fun handleEditPinTap(tap: LatLngPoint) {
-        repositionEditingPin(tap)
     }
 
     fun moveEditingPinToCrosshair() {
@@ -2066,7 +2741,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             selectedRepair = null,
             anchorBubble = null,
             repairPickSession = RepairPickSession(repairType = repairType),
-            statusFeedback = feedback("Tap fiber (50m magnetic snap) or use Crosshair/GPS", FeedbackTone.INFO)
+            statusFeedback = feedback("Aim crosshair near fiber (50m snap) or press Snap GPS", FeedbackTone.INFO)
         )
     }
 
@@ -2083,14 +2758,8 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun snapRepairAtGps() {
-        val gps = uiState.value.gpsTelemetry
-        if (gps.latitude != null && gps.longitude != null) {
-            handleRepairPickTap(LatLngPoint(gps.latitude, gps.longitude))
-        } else {
-            soundEffects.play(SoundCue.ERROR_ALERT)
-            transient.value = transient.value.copy(
-                statusFeedback = feedback("Waiting for GPS fix", FeedbackTone.WARNING)
-            )
+        resolveGpsAndSnap { pt, _ ->
+            handleRepairPickTap(pt)
         }
     }
 

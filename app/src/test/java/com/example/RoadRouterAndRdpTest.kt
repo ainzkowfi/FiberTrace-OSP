@@ -173,4 +173,69 @@ class RoadRouterAndRdpTest {
         assertEquals(measure.estimatedSpans + 1, measure.estimatedPoles)
         assertTrue(measure.estimatedSpans >= 3)
     }
+
+    @Test
+    fun `gps drive filter prepend mode places newest dot at index 0 ahead of existing origin`() {
+        val existingOrigin = LatLngPoint(8.55000, 125.95000)
+        val existingEnd = LatLngPoint(8.55000, 125.95100)
+        var filter = SmartGpsDriveFilter.BufferState(
+            prefixVertices = listOf(existingOrigin, existingEnd),
+            isPrepend = true
+        )
+
+        val g1 = LatLngPoint(8.55000, 125.94980) // ~22m west of origin
+        val g2 = LatLngPoint(8.550005, 125.94960) // straight west
+        val g3 = LatLngPoint(8.55000, 125.94940) // newest 0m origin
+        listOf(g1, g2, g3).forEach { pt ->
+            val (next, accepted) = SmartGpsDriveFilter.step(filter, pt)
+            assertTrue(accepted)
+            filter = next
+        }
+
+        val verts = filter.allVertices
+        assertEquals("Newest prepended GPS dot must become Dot #0", g3, verts.first())
+        assertEquals(existingOrigin, verts[verts.size - 2])
+        assertEquals(existingEnd, verts.last())
+        // Straight 3-point GPS stretch simplifies to [g3, g1, existingOrigin, existingEnd]
+        assertEquals(4, verts.size)
+    }
+
+    @Test
+    fun `route edit session recalculates vertex chainages physical and optical meters on midpoint and prepend`() {
+        val route = com.example.data.db.FiberRouteEntity(
+            uuid = "r-edit-1",
+            name = "Trunk North",
+            coreCount = "24C",
+            colorHex = "#00E5FF",
+            slackPercent = 3.0,
+            totalPhysicalMeters = 100.0,
+            isVisible = true,
+            updatedAt = 1L,
+            updatedBy = "Tech"
+        )
+        val v0 = LatLngPoint(8.50000, 125.90000)
+        val v1 = LatLngPoint(8.50000, 125.90100)
+        val initial = com.example.viewmodel.RouteEditSession(
+            route = route,
+            vertices = listOf(v0, v1),
+            selectedVertexIndex = 0
+        )
+
+        assertEquals(0.0, initial.selectedChainageMeters!!, 0.001)
+        assertEquals(initial.physicalMeters * 1.03, initial.opticalMeters, 0.001)
+
+        // Insert midpoint between Dot 0 and Dot 1
+        val mid = GeoMath.midpointLatLng(v0, v1)
+        val withMid = initial.copy(vertices = listOf(v0, mid, v1), selectedVertexIndex = 1)
+        assertEquals(3, withMid.vertices.size)
+        assertEquals(initial.physicalMeters / 2.0, withMid.selectedChainageMeters!!, 0.2)
+        assertEquals(initial.physicalMeters, withMid.physicalMeters, 0.2)
+
+        // Prepend new origin west of v0
+        val newOrigin = LatLngPoint(8.50000, 125.89900)
+        val prepended = withMid.copy(vertices = listOf(newOrigin, v0, mid, v1), selectedVertexIndex = 0)
+        assertEquals(0.0, prepended.selectedChainageMeters!!, 0.001)
+        assertTrue(prepended.physicalMeters > initial.physicalMeters * 1.8)
+        assertEquals(prepended.physicalMeters * 1.03, prepended.opticalMeters, 0.001)
+    }
 }

@@ -70,13 +70,14 @@ object MapStyleBuilder {
                     if (sourceMetadata != null) {
                         put("minzoom", sourceMetadata.minZoom)
                         put("maxzoom", sourceMetadata.maxZoom)
+                        val pad = 0.35
                         put(
                             "bounds",
                             JSONArray().apply {
-                                put(sourceMetadata.tileCoverageMinLng)
-                                put(sourceMetadata.tileCoverageMinLat)
-                                put(sourceMetadata.tileCoverageMaxLng)
-                                put(sourceMetadata.tileCoverageMaxLat)
+                                put((sourceMetadata.tileCoverageMinLng - pad).coerceIn(-180.0, 180.0))
+                                put((sourceMetadata.tileCoverageMinLat - pad).coerceIn(-85.0511, 85.0511))
+                                put((sourceMetadata.tileCoverageMaxLng + pad).coerceIn(-180.0, 180.0))
+                                put((sourceMetadata.tileCoverageMaxLat + pad).coerceIn(-85.0511, 85.0511))
                             }
                         )
                     }

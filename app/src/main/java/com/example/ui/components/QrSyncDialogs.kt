@@ -52,6 +52,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -595,13 +596,30 @@ fun ConflictReviewDialog(
                 modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Review Import", style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        "From ${preview.bundle.exportedBy} • ${preview.bundle.scopeLabel}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Review Import", style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            "From ${preview.bundle.exportedBy} • ${preview.bundle.scopeLabel}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onCancel,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("close_conflict_review_button")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close import review")
+                    }
                 }
 
                 Surface(

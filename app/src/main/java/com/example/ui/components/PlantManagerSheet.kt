@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
@@ -159,6 +160,14 @@ fun PlantManagerSheet(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(if (anyVisible) "Hide All" else "Show All", maxLines = 1)
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("close_plant_manager_button")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close Plant Manager")
                 }
             }
 
@@ -590,7 +599,7 @@ fun PlantManagerSheet(
 }
 
 @Composable
-private fun EmptyPlantHint(
+internal fun EmptyPlantHint(
     icon: ImageVector,
     message: String,
     tip: String = ""
@@ -681,6 +690,14 @@ fun RepairHistoryModal(
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("top_close_repair_history_button")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Close repair history")
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))

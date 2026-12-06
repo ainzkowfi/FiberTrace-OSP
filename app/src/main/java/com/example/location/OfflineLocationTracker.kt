@@ -437,6 +437,74 @@ class OfflineLocationTracker(context: Context) {
         }
     }
 
+    @SuppressLint("MissingPermission")
+    fun refreshBestKnownLocation(onResolved: (GpsTelemetry) -> Unit) {
+        if (!isTracking) {
+            start()
+        }
+        val bestLast = runCatching {
+            val candidates = buildList {
+                runCatching { locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER) }.getOrNull()?.let(::add)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { locationManager.getLastKnownLocation(LocationManager.FUSED_PROVIDER) }.getOrNull()?.let(::add)
+                }
+                runCatching { locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) }.getOrNull()?.let(::add)
+            }
+            candidates.maxWithOrNull { a, b ->
+                val aNet = a.provider.equals(LocationManager.NETWORK_PROVIDER, ignoreCase = true)
+                val bNet = b.provider.equals(LocationManager.NETWORK_PROVIDER, ignoreCase = true)
+                when {
+                    aNet != bNet && abs(a.time - b.time) < 60_000L -> if (!aNet) 1 else -1
+                    else -> a.time.compareTo(b.time)
+                }
+            }
+        }.getOrNull()
+
+        if (bestLast != null) {
+            updateFromLocation(bestLast)
+            onResolved(_telemetry.value)
+            return
+        }
+
+        val current = _telemetry.value
+        if (current.latitude != null && current.longitude != null) {
+            onResolved(current)
+            return
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val provider = when {
+                runCatching { locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false) ->
+                    LocationManager.GPS_PROVIDER
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    runCatching { locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false) ->
+                    LocationManager.FUSED_PROVIDER
+                runCatching { locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER) }.getOrDefault(false) ->
+                    LocationManager.NETWORK_PROVIDER
+                else -> null
+            }
+            if (provider != null) {
+                var delivered = false
+                runCatching {
+                    locationManager.getCurrentLocation(
+                        provider,
+                        null,
+                        appContext.mainExecutor
+                    ) { loc ->
+                        if (delivered) return@getCurrentLocation
+                        delivered = true
+                        if (loc != null) {
+                            updateFromLocation(loc)
+                        }
+                        onResolved(_telemetry.value)
+                    }
+                    return
+                }
+            }
+        }
+        onResolved(_telemetry.value)
+    }
+
     fun stop() {
         if (!isTracking) return
         isTracking = false

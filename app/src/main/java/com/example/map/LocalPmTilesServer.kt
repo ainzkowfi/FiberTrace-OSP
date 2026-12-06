@@ -719,7 +719,7 @@ class LocalPmTilesServer(private val context: Context) {
                         output = output,
                         statusCode = 204,
                         reason = "No Content",
-                        headers = listOf("Cache-Control" to "public, max-age=86400"),
+                        headers = listOf("Cache-Control" to "no-store, no-cache, max-age=0"),
                         body = null,
                         sendBody = false,
                         closeConnection = closeConnection
@@ -735,7 +735,10 @@ class LocalPmTilesServer(private val context: Context) {
                         output = output,
                         statusCode = 400,
                         reason = "Bad Request",
-                        headers = listOf("Content-Type" to "text/plain; charset=utf-8"),
+                        headers = listOf(
+                            "Content-Type" to "text/plain; charset=utf-8",
+                            "Cache-Control" to "no-store, no-cache, max-age=0"
+                        ),
                         body = msg,
                         sendBody = !isHead,
                         closeConnection = closeConnection
@@ -748,7 +751,7 @@ class LocalPmTilesServer(private val context: Context) {
                         output = output,
                         statusCode = 204,
                         reason = "No Content",
-                        headers = listOf("Cache-Control" to "public, max-age=86400"),
+                        headers = listOf("Cache-Control" to "no-store, no-cache, max-age=0"),
                         body = null,
                         sendBody = false,
                         closeConnection = closeConnection
@@ -760,7 +763,7 @@ class LocalPmTilesServer(private val context: Context) {
                         reason = "OK",
                         headers = listOf(
                             "Content-Type" to "application/octet-stream",
-                            "Cache-Control" to "public, max-age=86400"
+                            "Cache-Control" to "public, max-age=3600"
                         ),
                         body = tileBytes,
                         sendBody = !isHead,
@@ -778,7 +781,10 @@ class LocalPmTilesServer(private val context: Context) {
                         output = output,
                         statusCode = 404,
                         reason = "Not Found",
-                        headers = listOf("Content-Type" to "text/plain; charset=utf-8"),
+                        headers = listOf(
+                            "Content-Type" to "text/plain; charset=utf-8",
+                            "Cache-Control" to "no-store, no-cache, max-age=0"
+                        ),
                         body = body,
                         sendBody = !isHead,
                         closeConnection = closeConnection

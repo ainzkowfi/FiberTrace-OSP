@@ -172,6 +172,8 @@ import com.example.ui.components.TopRepairInspectionInfoCard
 import com.example.ui.components.TopRepairPickInfoCard
 import com.example.ui.components.TopRoadMeasureInfoCard
 import com.example.ui.components.TopRouteInspectionInfoCard
+import com.example.ui.components.TopStatDetailModal
+import com.example.ui.components.TopStatModalKind
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.FiberEmerald
 import com.example.ui.theme.InterFamily
@@ -180,6 +182,8 @@ import com.example.ui.theme.OpticalCyan
 import com.example.ui.theme.SignalAmber
 import com.example.ui.theme.TabularMonoSmall
 import com.example.viewmodel.DrawingInputMode
+import com.example.viewmodel.EditRouteToolTab
+import com.example.viewmodel.ExtendDirection
 import com.example.viewmodel.FeedbackTone
 import com.example.viewmodel.MainUiState
 import com.example.viewmodel.MapInteractionMode
@@ -227,6 +231,7 @@ fun MainMapScreen(
     onCycleMeasureSlack: () -> Unit = {},
     onCycleMeasureLoopReserve: () -> Unit = {},
     onUndoRoadMeasure: () -> Unit = {},
+    onRedoRoadMeasure: () -> Unit = {},
     onClearRoadMeasure: () -> Unit = {},
     onExitRoadMeasure: () -> Unit = {},
     onSelectRouteFromBubble: (String) -> Unit,
@@ -239,6 +244,21 @@ fun MainMapScreen(
     onTogglePinVisibility: (String, Boolean) -> Unit,
     onToggleRepairVisibility: (String, Boolean) -> Unit,
     onStartEditRoute: (FiberRouteWithDetails) -> Unit,
+    onSwitchEditRouteToolTab: (EditRouteToolTab) -> Unit = {},
+    onSetEditExtendDirection: (ExtendDirection) -> Unit = {},
+    onSwitchEditRouteMode: (DrawingInputMode) -> Unit = {},
+    onToggleEditGpsPause: () -> Unit = {},
+    onDropEditDotCrosshair: (List<List<LatLngPoint>>) -> Unit = {},
+    onDropEditDotGps: () -> Unit = {},
+    onUndoEditDot: () -> Unit = {},
+    onRedoEditDot: () -> Unit = {},
+    onSelectEditVertexAt: (Int) -> Unit = {},
+    onInsertEditMidpoint: (Int) -> Unit = {},
+    onStartDraggingEditVertex: (Int) -> Unit = {},
+    onPreviewDragEditVertex: (LatLngPoint) -> Unit = {},
+    onFinishDragEditVertex: (Boolean) -> Unit = {},
+    onSelectPrevEditVertex: () -> Unit = {},
+    onSelectNextEditVertex: () -> Unit = {},
     onMoveEditVertexToCrosshair: () -> Unit,
     onDeleteEditVertex: () -> Unit,
     onFlipEditOrigin: () -> Unit,
@@ -258,6 +278,8 @@ fun MainMapScreen(
     onDismissDelete: () -> Unit,
     onConfirmDelete: () -> Unit,
     onFocusRoute: (FiberRouteWithDetails) -> Unit,
+    onFocusPin: (AssetPinEntity) -> Unit = {},
+    onFocusRepair: (RepairLogEntity) -> Unit = {},
     onOpenRepairHistory: (String?) -> Unit,
     onStartRepairPick: (RepairType) -> Unit,
     onSetRepairPickType: (RepairType) -> Unit,
@@ -287,6 +309,7 @@ fun MainMapScreen(
     onDismissBanner: () -> Unit
 ) {
     var fabExpanded by remember { mutableStateOf(false) }
+    var activeStatModal by remember { mutableStateOf<TopStatModalKind?>(null) }
     var showEditPinMetadataDialog by remember { mutableStateOf(false) }
     var photoModalPinUuid by remember { mutableStateOf<String?>(null) }
     var photoModalRepairUuid by remember { mutableStateOf<String?>(null) }
@@ -353,9 +376,10 @@ fun MainMapScreen(
         }
     }
 
-    // System Back handling for active modes/selections
-    BackHandler(enabled = state.mode != MapInteractionMode.IDLE || state.selectedRouteUuid != null || state.selectedPin != null || state.selectedRepair != null || fabExpanded) {
+    // System Back handling for active modals/modes/selections
+    BackHandler(enabled = activeStatModal != null || state.mode != MapInteractionMode.IDLE || state.selectedRouteUuid != null || state.selectedPin != null || state.selectedRepair != null || fabExpanded) {
         when {
+            activeStatModal != null -> activeStatModal = null
             fabExpanded -> fabExpanded = false
             state.mode == MapInteractionMode.DRAWING -> onCancelDrawing()
             state.mode == MapInteractionMode.ROAD_MEASURE -> onExitRoadMeasure()
@@ -368,8 +392,12 @@ fun MainMapScreen(
     }
 
     val isOtdrLocateActive = state.mode == MapInteractionMode.OTDR_LOCATE && state.otdrSession != null
+    val isEditExtendPulse = state.mode == MapInteractionMode.EDIT_ROUTE &&
+        state.routeEditSession?.toolTab == EditRouteToolTab.EXTEND_LINE &&
+        !state.routeEditSession?.vertices.isNullOrEmpty()
     val needsPulse = (state.mode == MapInteractionMode.DRAWING && !state.drawingSession?.vertices.isNullOrEmpty()) ||
         (state.mode == MapInteractionMode.ROAD_MEASURE && !state.roadMeasureSession?.vertices.isNullOrEmpty()) ||
+        isEditExtendPulse ||
         isOtdrLocateActive
     val pulseProgress = if (needsPulse) {
         val infinitePulse = rememberInfiniteTransition(label = "radar_pulse")
@@ -404,9 +432,13 @@ fun MainMapScreen(
     val isDrawingMode = state.mode == MapInteractionMode.DRAWING || state.mode == MapInteractionMode.ROAD_MEASURE
     val isEditRouteMode = state.mode == MapInteractionMode.EDIT_ROUTE
     val editSelectedIdx = state.routeEditSession?.selectedVertexIndex
+    val showEditMidpoints = isEditRouteMode && state.routeEditSession?.toolTab == EditRouteToolTab.ADJUST_DOTS
+    val showExtendPulseHalo = isEditRouteMode && state.routeEditSession?.toolTab == EditRouteToolTab.EXTEND_LINE
+    val extendFromStartOrigin = showExtendPulseHalo &&
+        state.routeEditSession?.extendDirection == ExtendDirection.FROM_START
     val tetherRaw = state.repairPickSession?.tetherRawPoint
     val tetherSnapped = state.repairPickSession?.tetherSnappedPoint
-    val showGrid = state.pmtilesHttpUrl == null
+    val showGrid = true
 
     val renderData = remember(
         state.routes,
@@ -419,6 +451,9 @@ fun MainMapScreen(
         isDrawingMode,
         isEditRouteMode,
         editSelectedIdx,
+        showEditMidpoints,
+        showExtendPulseHalo,
+        extendFromStartOrigin,
         tetherRaw,
         tetherSnapped,
         otdrFaultPoint,
@@ -437,6 +472,9 @@ fun MainMapScreen(
             isDrawingMode = isDrawingMode,
             isEditRouteMode = isEditRouteMode,
             editSelectedVertexIndex = editSelectedIdx,
+            showEditMidpoints = showEditMidpoints,
+            showExtendPulseHalo = showExtendPulseHalo,
+            extendFromStartOrigin = extendFromStartOrigin,
             snapTetherStart = tetherRaw,
             snapTetherEnd = tetherSnapped,
             otdrFaultPoint = otdrFaultPoint,
@@ -477,6 +515,11 @@ fun MainMapScreen(
                     }
                 }
             },
+            onEditVertexTapped = onSelectEditVertexAt,
+            onEditMidpointTapped = onInsertEditMidpoint,
+            onEditVertexDragStart = onStartDraggingEditVertex,
+            onEditVertexDragMove = onPreviewDragEditVertex,
+            onEditVertexDragEnd = onFinishDragEditVertex,
             onCameraCenterChanged = onCameraCenterChanged,
             onCameraMoving = onCameraMoving
         )
@@ -564,25 +607,46 @@ fun MainMapScreen(
                         state.selectedRepair != null -> {
                             val r = state.selectedRepair
                             val routeName = state.routes.find { it.route.uuid == r.routeUuid }?.route?.name ?: "Fiber Route"
-                            TopRepairInspectionInfoCard(repair = r, routeName = routeName)
+                            TopRepairInspectionInfoCard(
+                                repair = r,
+                                routeName = routeName,
+                                onClose = onDismissSelection
+                            )
                         }
                         state.selectedPin != null -> {
-                            TopPinInspectionInfoCard(pin = state.selectedPin)
+                            TopPinInspectionInfoCard(
+                                pin = state.selectedPin,
+                                onClose = onDismissSelection
+                            )
                         }
                         selectedRoute != null -> {
-                            TopRouteInspectionInfoCard(details = selectedRoute)
+                            TopRouteInspectionInfoCard(
+                                details = selectedRoute,
+                                onClose = onDismissSelection
+                            )
                         }
-                        else -> TopStatsBar(state = state)
+                        else -> TopStatsBar(
+                            state = state,
+                            onStatClick = { kind -> activeStatModal = kind }
+                        )
                     }
-                    MapInteractionMode.DRAWING -> state.drawingSession?.let { TopDrawingInfoCard(it) }
-                    MapInteractionMode.ROAD_MEASURE -> state.roadMeasureSession?.let { TopRoadMeasureInfoCard(it) }
-                    MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let { TopEditRouteInfoCard(it) }
-                    MapInteractionMode.EDIT_PIN -> state.pinEditSession?.pin?.let { TopEditPinInfoCard(it) }
+                    MapInteractionMode.DRAWING -> state.drawingSession?.let {
+                        TopDrawingInfoCard(session = it, onBack = onCancelDrawing)
+                    }
+                    MapInteractionMode.ROAD_MEASURE -> state.roadMeasureSession?.let {
+                        TopRoadMeasureInfoCard(session = it, onBack = onExitRoadMeasure)
+                    }
+                    MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let {
+                        TopEditRouteInfoCard(edit = it, onBack = onCancelEditRoute)
+                    }
+                    MapInteractionMode.EDIT_PIN -> state.pinEditSession?.pin?.let {
+                        TopEditPinInfoCard(pin = it, onBack = onCancelEditPin)
+                    }
                     MapInteractionMode.REPAIR_PICK -> if (state.repairPickSession?.showRepairForm == false) {
-                        TopRepairPickInfoCard(session = state.repairPickSession)
+                        TopRepairPickInfoCard(session = state.repairPickSession, onBack = onCancelRepairPick)
                     }
                     MapInteractionMode.OTDR_LOCATE -> state.otdrSession?.let {
-                        TopOtdrInfoCard(otdr = it, gps = state.gpsTelemetry)
+                        TopOtdrInfoCard(otdr = it, gps = state.gpsTelemetry, onBack = onExitOtdr)
                     }
                 }
             }
@@ -875,6 +939,7 @@ fun MainMapScreen(
                             onCycleSlack = onCycleMeasureSlack,
                             onCycleLoopReserve = onCycleMeasureLoopReserve,
                             onUndo = onUndoRoadMeasure,
+                            onRedo = onRedoRoadMeasure,
                             onClear = onClearRoadMeasure,
                             onClose = onExitRoadMeasure
                         )
@@ -882,6 +947,32 @@ fun MainMapScreen(
                     MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let { edit ->
                         EditRouteActionDock(
                             edit = edit,
+                            onSwitchToolTab = onSwitchEditRouteToolTab,
+                            onSetExtendDirection = onSetEditExtendDirection,
+                            onSwitchMode = onSwitchEditRouteMode,
+                            onTogglePause = onToggleEditGpsPause,
+                            onDropCrosshair = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val roads = if (edit.inputMode == DrawingInputMode.AUTO_ROAD) {
+                                    val anchor = if (edit.extendDirection == ExtendDirection.FROM_START) {
+                                        edit.vertices.firstOrNull()
+                                    } else {
+                                        edit.vertices.lastOrNull()
+                                    } ?: state.cameraCenter
+                                    roadFeatureProvider.queryRoadsBetween(anchor, state.cameraCenter)
+                                } else {
+                                    emptyList()
+                                }
+                                onDropEditDotCrosshair(roads)
+                            },
+                            onDropGps = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onDropEditDotGps()
+                            },
+                            onUndo = onUndoEditDot,
+                            onRedo = onRedoEditDot,
+                            onSelectPrevDot = onSelectPrevEditVertex,
+                            onSelectNextDot = onSelectNextEditVertex,
                             onMoveHere = onMoveEditVertexToCrosshair,
                             onDeleteDot = onDeleteEditVertex,
                             onFlipOrigin = onFlipEditOrigin,
@@ -1049,6 +1140,20 @@ fun MainMapScreen(
     }
 
     // --- Modals & Bottom Sheets ---
+
+    val openStatKind = activeStatModal
+    if (openStatKind != null) {
+        TopStatDetailModal(
+            kind = openStatKind,
+            state = state,
+            onDismiss = { activeStatModal = null },
+            onFocusRoute = onFocusRoute,
+            onFocusPin = onFocusPin,
+            onFocusRepair = onFocusRepair,
+            onCenterGps = onCenterGps,
+            onOpenPlantManager = { onSetShowPlantManager(true) }
+        )
+    }
 
     if (state.showRouteSetupDialog) {
         RouteSetupDialog(
@@ -1279,6 +1384,7 @@ fun MainMapScreen(
 @Composable
 internal fun TopStatsBar(
     state: MainUiState,
+    onStatClick: (TopStatModalKind) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val routesCount = state.routes.size
@@ -1311,7 +1417,7 @@ internal fun TopStatsBar(
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -1325,74 +1431,86 @@ internal fun TopStatsBar(
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 text = linesLabel,
-                testTag = "stat_fiber_lines"
+                testTag = "stat_fiber_lines",
+                onClick = { onStatClick(TopStatModalKind.LINES) }
             )
             TopStatChip(
                 icon = Icons.Default.Build,
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 text = "$repairsCount ${if (repairsCount == 1) "Repair" else "Repairs"}",
-                testTag = "stat_repairs"
+                testTag = "stat_repairs",
+                onClick = { onStatClick(TopStatModalKind.REPAIRS) }
             )
             TopStatChip(
                 icon = Icons.Default.Place,
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 text = "$pinsCount ${if (pinsCount == 1) "Pin" else "Pins"}",
-                testTag = "stat_pins"
+                testTag = "stat_pins",
+                onClick = { onStatClick(TopStatModalKind.PINS) }
             )
             TopStatChip(
                 icon = Icons.Default.Loop,
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 text = "$loopsCount ${if (loopsCount == 1) "Loop" else "Loops"}",
-                testTag = "stat_loops"
+                testTag = "stat_loops",
+                onClick = { onStatClick(TopStatModalKind.LOOPS) }
             )
-            Surface(
-                shape = CircleShape,
-                color = if (gps.hasGpsFix) {
-                    MaterialTheme.colorScheme.tertiaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHighest
-                },
-                modifier = Modifier.testTag("stat_gps")
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable { onStatClick(TopStatModalKind.GPS) }
+                    .testTag("stat_gps")
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                Surface(
+                    shape = CircleShape,
+                    color = if (gps.hasGpsFix) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    }
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (gps.hasGpsFix) MaterialTheme.colorScheme.tertiary
-                                else MaterialTheme.colorScheme.secondary
-                            )
-                    )
-                    Text(
-                        text = if (gps.hasGpsFix && gps.accuracyMeters > 0f) {
-                            "±${gps.accuracyMeters.roundToInt()}m"
-                        } else if (gps.hasGpsFix) {
-                            "GPS"
-                        } else {
-                            "No GPS"
-                        },
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFamily,
-                            fontSize = 10.5.sp,
-                            lineHeight = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = if (gps.hasGpsFix) {
-                            MaterialTheme.colorScheme.onTertiaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        maxLines = 1
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (gps.hasGpsFix) MaterialTheme.colorScheme.tertiary
+                                    else MaterialTheme.colorScheme.secondary
+                                )
+                        )
+                        Text(
+                            text = if (gps.hasGpsFix && gps.accuracyMeters > 0f) {
+                                "±${gps.accuracyMeters.roundToInt()}m"
+                            } else if (gps.hasGpsFix) {
+                                "GPS"
+                            } else {
+                                "No GPS"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFamily,
+                                fontSize = 10.5.sp,
+                                lineHeight = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (gps.hasGpsFix) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -1405,37 +1523,46 @@ private fun TopStatChip(
     containerColor: Color,
     contentColor: Color,
     text: String,
-    testTag: String
+    testTag: String,
+    onClick: () -> Unit
 ) {
-    Surface(
-        shape = CircleShape,
-        color = containerColor,
-        contentColor = contentColor,
-        modifier = Modifier.testTag(testTag)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+            .testTag(testTag)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        Surface(
+            shape = CircleShape,
+            color = containerColor,
+            contentColor = contentColor
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = contentColor,
-                modifier = Modifier.size(13.dp)
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = 10.5.sp,
-                    lineHeight = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFeatureSettings = "tnum"
-                ),
-                color = contentColor,
-                maxLines = 1
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = text,
+                    tint = contentColor,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontSize = 10.5.sp,
+                        lineHeight = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = contentColor,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

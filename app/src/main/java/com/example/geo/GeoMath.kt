@@ -391,6 +391,12 @@ object GeoMath {
         return points.filterIndexed { index, _ -> keep[index] }
     }
 
+    fun midpointLatLng(a: LatLngPoint, b: LatLngPoint): LatLngPoint =
+        LatLngPoint(
+            latitude = (a.latitude + b.latitude) / 2.0,
+            longitude = (a.longitude + b.longitude) / 2.0
+        )
+
     fun formatMeters(meters: Double): String {
         return if (meters >= 1000.0) {
             String.format(java.util.Locale.US, "%,.0f m (%.2f km)", meters, meters / 1000.0)
@@ -401,6 +407,40 @@ object GeoMath {
 
     fun formatCompactMeters(meters: Double): String =
         String.format(java.util.Locale.US, "%,.0f m", meters)
+
+    const val MIN_DOT_SPACING_METERS = 2.0
+
+    fun isTooCloseToExisting(
+        candidate: LatLngPoint,
+        existing: List<LatLngPoint>,
+        ignoreIndex: Int = -1,
+        minMeters: Double = MIN_DOT_SPACING_METERS
+    ): Boolean {
+        for (i in existing.indices) {
+            if (i == ignoreIndex) continue
+            if (haversineMeters(candidate, existing[i]) < minMeters) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun filterNonOverlappingBatch(
+        candidates: List<LatLngPoint>,
+        existing: List<LatLngPoint>,
+        minMeters: Double = MIN_DOT_SPACING_METERS
+    ): List<LatLngPoint> {
+        if (candidates.isEmpty()) return emptyList()
+        val accepted = mutableListOf<LatLngPoint>()
+        for (pt in candidates) {
+            if (!isTooCloseToExisting(pt, existing, minMeters = minMeters) &&
+                !isTooCloseToExisting(pt, accepted, minMeters = minMeters)
+            ) {
+                accepted.add(pt)
+            }
+        }
+        return accepted
+    }
 }
 
 object SmartGpsDriveFilter {
@@ -411,11 +451,19 @@ object SmartGpsDriveFilter {
     data class BufferState(
         val prefixVertices: List<LatLngPoint> = emptyList(),
         val rawBuffer: List<LatLngPoint> = emptyList(),
-        val lastAcceptedPoint: LatLngPoint? = null
+        val lastAcceptedPoint: LatLngPoint? = null,
+        val isPrepend: Boolean = false
     ) {
         val allVertices: List<LatLngPoint>
-            get() = if (rawBuffer.isEmpty()) prefixVertices
-            else prefixVertices + GeoMath.ramerDouglasPeucker(rawBuffer, RDP_TOLERANCE_METERS)
+            get() {
+                if (rawBuffer.isEmpty()) return prefixVertices
+                val simplified = GeoMath.ramerDouglasPeucker(rawBuffer, RDP_TOLERANCE_METERS)
+                return if (isPrepend) {
+                    simplified.reversed() + prefixVertices
+                } else {
+                    prefixVertices + simplified
+                }
+            }
     }
 
     fun step(state: BufferState, candidate: LatLngPoint): Pair<BufferState, Boolean> {
@@ -428,7 +476,12 @@ object SmartGpsDriveFilter {
         if (nextBuffer.size > MAX_RAW_WINDOW) {
             val simplified = GeoMath.ramerDouglasPeucker(nextBuffer, RDP_TOLERANCE_METERS)
             if (simplified.size >= 3) {
-                nextPrefix = nextPrefix + simplified.dropLast(2)
+                val flushed = simplified.dropLast(2)
+                nextPrefix = if (state.isPrepend) {
+                    flushed.reversed() + nextPrefix
+                } else {
+                    nextPrefix + flushed
+                }
                 val anchor = simplified[simplified.lastIndex - 1]
                 val anchorIdx = nextBuffer.indexOfLast { it == anchor }.coerceAtLeast(0)
                 nextBuffer = nextBuffer.subList(anchorIdx, nextBuffer.size)
@@ -437,7 +490,8 @@ object SmartGpsDriveFilter {
         return BufferState(
             prefixVertices = nextPrefix,
             rawBuffer = nextBuffer,
-            lastAcceptedPoint = candidate
+            lastAcceptedPoint = candidate,
+            isPrepend = state.isPrepend
         ) to true
     }
 }
