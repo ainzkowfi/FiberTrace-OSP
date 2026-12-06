@@ -76,7 +76,6 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Home
@@ -90,7 +89,6 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -118,6 +116,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -482,7 +481,8 @@ fun MainMapScreen(
         otdrSuspectIds,
         state.gpsTelemetry,
         showGrid,
-        state.settings.serviceArea
+        state.settings.serviceArea,
+        state.showServiceAreaOutline
     ) {
         MapRenderData(
             routes = state.routes,
@@ -504,7 +504,8 @@ fun MainMapScreen(
             otdrSuspectRepairUuids = otdrSuspectIds,
             gpsTelemetry = state.gpsTelemetry,
             showOfflineGrid = showGrid,
-            serviceAreaConfig = state.settings.serviceArea
+            serviceAreaConfig = state.settings.serviceArea,
+            showServiceAreaOutline = state.showServiceAreaOutline
         )
     }
 
@@ -732,7 +733,8 @@ fun MainMapScreen(
             )
         }
 
-        Column(
+        // Action Flat Speed-Dial Grid decoupled from the bottom bar layout flow to prevent dock jumps
+        Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -741,23 +743,30 @@ fun MainMapScreen(
                         .union(WindowInsets.displayCutout)
                         .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
                 )
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 12.dp)
+                .padding(bottom = 104.dp),
+            contentAlignment = Alignment.BottomCenter
         ) {
-            // Action Flat Speed-Dial Grid blooming above center '+' button in pure IDLE
             AnimatedVisibility(
                 visible = showSpeedDial,
-                enter = scaleIn(
-                    initialScale = 0.72f,
-                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 380f)
-                ) + slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.65f, stiffness = 380f)
-                ) { it / 2 } + fadeIn(tween(180)),
-                exit = scaleOut(
-                    targetScale = 0.78f,
-                    animationSpec = tween(130)
-                ) + slideOutVertically(tween(130)) { it / 3 } + fadeOut(tween(120))
+                enter = fadeIn(tween(180)) +
+                    scaleIn(
+                        initialScale = 0.92f,
+                        transformOrigin = TransformOrigin(0.5f, 1f),
+                        animationSpec = tween(200, easing = FastOutSlowInEasing)
+                    ) +
+                    slideInVertically(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing)
+                    ) { it / 10 },
+                exit = fadeOut(tween(140)) +
+                    scaleOut(
+                        targetScale = 0.94f,
+                        transformOrigin = TransformOrigin(0.5f, 1f),
+                        animationSpec = tween(140, easing = FastOutSlowInEasing)
+                    ) +
+                    slideOutVertically(
+                        animationSpec = tween(140, easing = FastOutSlowInEasing)
+                    ) { it / 12 }
             ) {
                 Column(
                     modifier = Modifier
@@ -841,66 +850,21 @@ fun MainMapScreen(
                     }
                 }
             }
+        }
 
-            // Floating Quick Home Service Area Icon Button positioned near GPS Center control
-            val showHomeQuickButton = state.mode == MapInteractionMode.IDLE &&
-                state.selectedRouteUuid == null &&
-                state.selectedPin == null &&
-                state.selectedRepair == null &&
-                !fabExpanded
-            AnimatedVisibility(
-                visible = showHomeQuickButton,
-                enter = scaleIn(spring(dampingRatio = 0.72f)) + fadeIn(tween(180)),
-                exit = scaleOut(tween(120)) + fadeOut(tween(120)),
-                modifier = Modifier.align(Alignment.End)
-            ) {
-                val hasHomeArea = state.settings.serviceArea.isConfigured
-                Surface(
-                    shape = CircleShape,
-                    color = if (hasHomeArea) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHigh
-                    },
-                    contentColor = if (hasHomeArea) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    border = BorderStroke(
-                        0.8.dp,
-                        if (hasHomeArea) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                        }
-                    ),
-                    tonalElevation = 6.dp,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier
-                        .padding(end = 4.dp)
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSnapToHomeServiceArea()
-                        }
-                        .testTag("home_service_area_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Home,
-                            contentDescription = if (hasHomeArea) {
-                                "Snap to ${state.settings.serviceArea.areaName}"
-                            } else {
-                                "Set Home Service Area"
-                            },
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.displayCutout)
+                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                )
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             // Bottom Action Anchor Slot
             AnimatedContent(
                 targetState = bottomSlotKey,
@@ -965,15 +929,10 @@ fun MainMapScreen(
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onCenterGps()
                             },
-                            onToggleStyle = {
+                            onSnapToHomeServiceArea = {
                                 fabExpanded = false
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val next = if (state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE) {
-                                    MapStyleMode.DAY_GLARE
-                                } else {
-                                    MapStyleMode.NIGHT_OUTAGE
-                                }
-                                onSetStyleMode(next)
+                                onSnapToHomeServiceArea()
                             },
                             onOpenManager = {
                                 fabExpanded = false
@@ -1823,11 +1782,11 @@ internal fun IdleBottomHud(
     onToggleFab: () -> Unit,
     onSetFabExpanded: (Boolean) -> Unit,
     onCenterGps: () -> Unit,
-    onToggleStyle: () -> Unit,
+    onSnapToHomeServiceArea: () -> Unit,
     onOpenManager: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val isNight = state.settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE
+    val hasHomeArea = state.settings.serviceArea.isConfigured
     val haptics = LocalHapticFeedback.current
     val fabInteraction = remember { MutableInteractionSource() }
     val isPressed by fabInteraction.collectIsPressedAsState()
@@ -1906,7 +1865,7 @@ internal fun IdleBottomHud(
             contentColor = MaterialTheme.colorScheme.onSurface,
             border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             tonalElevation = 4.dp,
-            shadowElevation = if (fabExpanded) 2.dp else 8.dp,
+            shadowElevation = 8.dp,
             modifier = Modifier
                 .padding(top = 22.dp)
                 .fillMaxWidth()
@@ -1921,18 +1880,30 @@ internal fun IdleBottomHud(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BottomBarIconItem(
-                    icon = if (isNight) Icons.Default.WbSunny else Icons.Default.DarkMode,
-                    label = "Theme",
-                    contentDescription = "Toggle Day-Glare / Night Outage",
-                    tint = if (isNight) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface,
-                    indicatorColor = if (isNight) {
-                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                    icon = Icons.Default.Home,
+                    label = "Home",
+                    contentDescription = if (hasHomeArea) {
+                        "Snap to ${state.settings.serviceArea.areaName}"
+                    } else {
+                        "Set Home Service Area"
+                    },
+                    tint = if (hasHomeArea) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    indicatorColor = if (hasHomeArea) {
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
                         MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
                     },
-                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    testTag = "quick_theme_toggle",
-                    onClick = onToggleStyle,
+                    labelColor = if (hasHomeArea) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    testTag = "home_service_area_button",
+                    onClick = onSnapToHomeServiceArea,
                     modifier = Modifier.weight(1f)
                 )
                 BottomBarIconItem(

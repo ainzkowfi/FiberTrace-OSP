@@ -1,5 +1,7 @@
 package com.example.geo
 
+import com.example.data.db.ServiceAreaBounds
+import com.example.data.db.ServiceAreaConfig
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -523,6 +525,98 @@ object GeoMath {
             centerLng = center.longitude,
             estimatedZoom = safeZoom
         )
+    }
+
+    fun bearingAtDistanceDegrees(
+        points: List<LatLngPoint>,
+        targetMeters: Double
+    ): Double {
+        if (points.size < 2) return 0.0
+        val interp = interpolateAtDistance(points, targetMeters.coerceAtLeast(0.0))
+        return interp?.bearingDegrees ?: bearingDegrees(points[0], points[1])
+    }
+
+    /**
+     * Dynamically expands a configured Service Area whenever added, edited, or imported fiber lines
+     * extend beyond its current boundaries. Returns null if no expansion is needed.
+     */
+    fun expandServiceAreaIfNeeded(
+        config: ServiceAreaConfig,
+        points: List<LatLngPoint>,
+        edgePaddingDeg: Double = 0.002,
+        minZoom: Double = 5.0,
+        maxZoom: Double = 16.5
+    ): ServiceAreaConfig? {
+        if (!config.isConfigured || !config.bounds.isValid || points.isEmpty()) return null
+        val b = config.bounds
+        var newSouth = b.south
+        var newNorth = b.north
+        var newWest = b.west
+        var newEast = b.east
+        var expanded = false
+
+        for (pt in points) {
+            if (pt.latitude < b.south) {
+                newSouth = minOf(newSouth, (pt.latitude - edgePaddingDeg).coerceAtLeast(-85.0))
+                expanded = true
+            }
+            if (pt.latitude > b.north) {
+                newNorth = maxOf(newNorth, (pt.latitude + edgePaddingDeg).coerceAtMost(85.0))
+                expanded = true
+            }
+            if (pt.longitude < b.west) {
+                newWest = minOf(newWest, (pt.longitude - edgePaddingDeg).coerceAtLeast(-180.0))
+                expanded = true
+            }
+            if (pt.longitude > b.east) {
+                newEast = maxOf(newEast, (pt.longitude + edgePaddingDeg).coerceAtMost(180.0))
+                expanded = true
+            }
+        }
+        if (!expanded) return null
+
+        val expandedBounds = ServiceAreaBounds(
+            north = newNorth,
+            south = newSouth,
+            east = newEast,
+            west = newWest
+        )
+        val centerLat = expandedBounds.centerLat()
+        val centerLng = expandedBounds.centerLng()
+        val safeLatSpan = (newNorth - newSouth).coerceAtLeast(0.001)
+        val safeLngSpan = (newEast - newWest).coerceAtLeast(0.001)
+        val ln2 = ln(2.0)
+        val zoomLng = ln(360.0 * 1.4 / safeLngSpan) / ln2
+        val zoomLat = ln(180.0 * 1.4 / safeLatSpan) / ln2
+        val fittedZoom = minOf(zoomLng, zoomLat).coerceIn(minZoom, maxZoom)
+        val updatedZoom = minOf(config.zoomLevel, fittedZoom).coerceIn(minZoom, maxZoom)
+
+        return config.copy(
+            centerLat = centerLat,
+            centerLng = centerLng,
+            zoomLevel = updatedZoom,
+            bounds = expandedBounds
+        )
+    }
+
+    /**
+     * Hides the dashed Service Area boundary while actively viewing/hovering inside it at
+     * working zoom, and reveals it automatically when zooming out far or panning outside.
+     */
+    fun shouldShowServiceAreaOutline(
+        config: ServiceAreaConfig,
+        cameraCenter: LatLngPoint,
+        cameraZoom: Double
+    ): Boolean {
+        if (!config.isConfigured || !config.showBoundaryOutline || !config.bounds.isValid) return false
+        val b = config.bounds
+        val isCenterInside = cameraCenter.latitude in b.south..b.north &&
+            cameraCenter.longitude in b.west..b.east
+        val workingZoomThreshold = (config.zoomLevel - 1.25).coerceAtLeast(10.0)
+        if (isCenterInside && cameraZoom >= workingZoomThreshold) {
+            return false
+        }
+        return true
     }
 }
 

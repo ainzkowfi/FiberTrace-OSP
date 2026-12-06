@@ -409,6 +409,12 @@ internal sealed interface PmTilesBackingSource {
     data class LocalFile(val file: File, override val sizeBytes: Long) : PmTilesBackingSource
 
     data class SafUri(val uri: Uri, override val sizeBytes: Long) : PmTilesBackingSource
+
+    data class AssetFd(
+        val assetName: String,
+        val startOffset: Long,
+        override val sizeBytes: Long
+    ) : PmTilesBackingSource
 }
 
 internal fun parsePmTilesHeaderBytes(bytes: ByteArray, totalSize: Long): PmTilesHeader {
@@ -569,6 +575,28 @@ class LocalPmTilesServer(private val context: Context) {
     }
 
     suspend fun startWithAsset(assetName: String, routeToken: String): PmTilesMetadata = withContext(Dispatchers.IO) {
+        // Fast path: when bundled with `noCompress += "pmtiles"`, stream range reads directly
+        // from the uncompressed APK asset descriptor with zero startup file copy delay.
+        val assetAfd = runCatching { context.assets.openFd(assetName) }.getOrNull()
+        if (assetAfd != null) {
+            assetAfd.use { afd ->
+                if (afd.length >= 127L) {
+                    val source = PmTilesBackingSource.AssetFd(
+                        assetName = assetName,
+                        startOffset = afd.startOffset,
+                        sizeBytes = afd.length
+                    )
+                    val prefix = readRange(source, 0L, 127)
+                    val header = parseHeaderObject(prefix, afd.length)
+                    val index = PmTilesArchiveIndex.buildOrNull(header, source, ::readRange)
+                    if (index != null) {
+                        ensureServerStarted(source, index, routeToken)
+                        return@withContext index.resolvedMetadata
+                    }
+                }
+            }
+        }
+
         val dir = File(context.filesDir, "offline_maps").apply { mkdirs() }
         val cached = File(dir, assetName)
         val assetFdLength = runCatching {
@@ -1088,6 +1116,30 @@ class LocalPmTilesServer(private val context: Context) {
                             buffer.array()
                         } else {
                             buffer.array().copyOf(buffer.position())
+                        }
+                    }
+                }
+            }
+            is PmTilesBackingSource.AssetFd -> synchronized(safReadLock) {
+                val afd = context.assets.openFd(source.assetName)
+                afd.use { fd ->
+                    java.io.FileInputStream(fd.fileDescriptor).use { fis ->
+                        fis.channel.use { channel ->
+                            val available = (source.sizeBytes - offset).coerceAtLeast(0L)
+                            val toRead = length.toLong().coerceAtMost(available).toInt()
+                            if (toRead <= 0) return ByteArray(0)
+                            val buffer = ByteBuffer.allocate(toRead)
+                            var pos = source.startOffset + offset
+                            while (buffer.hasRemaining()) {
+                                val read = channel.read(buffer, pos)
+                                if (read <= 0) break
+                                pos += read
+                            }
+                            if (buffer.position() == toRead) {
+                                buffer.array()
+                            } else {
+                                buffer.array().copyOf(buffer.position())
+                            }
                         }
                     }
                 }

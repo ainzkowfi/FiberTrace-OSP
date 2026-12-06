@@ -129,4 +129,78 @@ class ServiceAreaAndPmTilesTest {
         assertTrue(viewport.contains(DefaultPhilippinesMap.centerLat, DefaultPhilippinesMap.centerLng))
         assertFalse(viewport.contains(35.6762, 139.6503)) // Outside Philippines
     }
+
+    @Test
+    fun dynamicServiceAreaExpandsWhenRouteExceedsBoundsAndHidesOutlineWhenViewingInside() {
+        val baseArea = ServiceAreaConfig(
+            isConfigured = true,
+            areaName = "Trento Service Area",
+            centerLat = 8.050,
+            centerLng = 126.065,
+            zoomLevel = 14.0,
+            bounds = ServiceAreaBounds(
+                north = 8.060,
+                south = 8.040,
+                east = 126.075,
+                west = 126.055
+            ),
+            showBoundaryOutline = true
+        )
+
+        // Points entirely inside bounds -> no expansion needed
+        val insidePoints = listOf(LatLngPoint(8.048, 126.060), LatLngPoint(8.055, 126.070))
+        assertEquals(null, GeoMath.expandServiceAreaIfNeeded(baseArea, insidePoints))
+
+        // Route extends further north and east -> expands dynamically
+        val extendingPoints = listOf(LatLngPoint(8.052, 126.068), LatLngPoint(8.095, 126.110))
+        val expanded = GeoMath.expandServiceAreaIfNeeded(baseArea, extendingPoints)
+        assertNotNull(expanded)
+        assertTrue(expanded!!.bounds.north > 8.095)
+        assertTrue(expanded.bounds.east > 126.110)
+        assertEquals(baseArea.bounds.south, expanded.bounds.south, 1e-6)
+        assertEquals(baseArea.bounds.west, expanded.bounds.west, 1e-6)
+
+        // Outline is hidden when hovering inside bounds at working zoom (>= zoomLevel - 1.25)
+        assertFalse(
+            GeoMath.shouldShowServiceAreaOutline(
+                config = baseArea,
+                cameraCenter = LatLngPoint(8.050, 126.065),
+                cameraZoom = 14.0
+            )
+        )
+        // Outline reveals when zooming out far
+        assertTrue(
+            GeoMath.shouldShowServiceAreaOutline(
+                config = baseArea,
+                cameraCenter = LatLngPoint(8.050, 126.065),
+                cameraZoom = 10.5
+            )
+        )
+        // Outline reveals when panning outside service area
+        assertTrue(
+            GeoMath.shouldShowServiceAreaOutline(
+                config = baseArea,
+                cameraCenter = LatLngPoint(8.200, 126.200),
+                cameraZoom = 14.0
+            )
+        )
+        // Disabled outline stays hidden regardless of zoom/pan
+        assertFalse(
+            GeoMath.shouldShowServiceAreaOutline(
+                config = baseArea.copy(showBoundaryOutline = false),
+                cameraCenter = LatLngPoint(8.200, 126.200),
+                cameraZoom = 9.0
+            )
+        )
+    }
+
+    @Test
+    fun routerPinAndCableBearingCalculationAreConsistent() {
+        assertEquals("Router / Switch", com.example.data.db.AssetType.ROUTER.label)
+        assertEquals("RTR", com.example.data.db.AssetType.ROUTER.shortCode)
+
+        val eastbound = listOf(LatLngPoint(8.500, 125.900), LatLngPoint(8.500, 125.910))
+        val bearingEast = GeoMath.bearingAtDistanceDegrees(eastbound, targetMeters = 400.0)
+        assertEquals(90.0, bearingEast, 1.0)
+    }
 }

@@ -70,8 +70,8 @@ class ExampleRobolectricTest {
         val appName = context.getString(R.string.app_name)
         assertEquals("FiberTrace-OSP", appName)
         assertEquals("com.ainzkowfi.fibertrace", BuildConfig.APPLICATION_ID)
-        assertEquals("1.2.0", BuildConfig.VERSION_NAME)
-        assertEquals(3, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.0", BuildConfig.VERSION_NAME)
+        assertEquals(4, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -450,7 +450,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `flat bottom bar renders tiny labels under icons and toggles center add button`() {
-        var themeClicks = 0
+        var homeClicks = 0
         var managerClicks = 0
         var gpsClicks = 0
         var settingsClicks = 0
@@ -464,14 +464,14 @@ class ExampleRobolectricTest {
                     onToggleFab = { expanded = !expanded },
                     onSetFabExpanded = { expanded = it },
                     onCenterGps = { gpsClicks++ },
-                    onToggleStyle = { themeClicks++ },
+                    onSnapToHomeServiceArea = { homeClicks++ },
                     onOpenManager = { managerClicks++ },
                     onOpenSettings = { settingsClicks++ }
                 )
             }
         }
 
-        composeRule.onNodeWithText("Theme").assertIsDisplayed()
+        composeRule.onNodeWithText("Home").assertIsDisplayed()
         composeRule.onNodeWithText("Layers").assertIsDisplayed()
         composeRule.onNodeWithText("Add").assertIsDisplayed()
         composeRule.onNodeWithText("GPS").assertIsDisplayed()
@@ -480,12 +480,12 @@ class ExampleRobolectricTest {
         composeRule.onNodeWithTag("primary_add_fab").performClick()
         composeRule.onNodeWithText("Close").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("quick_theme_toggle").performClick()
+        composeRule.onNodeWithTag("home_service_area_button").performClick()
         composeRule.onNodeWithTag("open_manager_button").performClick()
         composeRule.onNodeWithTag("center_gps_button").performClick()
         composeRule.onNodeWithTag("open_settings_button").performClick()
 
-        assertEquals(1, themeClicks)
+        assertEquals(1, homeClicks)
         assertEquals(1, managerClicks)
         assertEquals(1, gpsClicks)
         assertEquals(1, settingsClicks)

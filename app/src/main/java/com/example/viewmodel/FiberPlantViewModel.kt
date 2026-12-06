@@ -65,6 +65,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -299,6 +300,7 @@ data class MainUiState(
     val gpsTelemetry: GpsTelemetry = GpsTelemetry(),
     val cameraCenter: LatLngPoint = LatLngPoint(DefaultPhilippinesMap.centerLat, DefaultPhilippinesMap.centerLng),
     val cameraZoom: Double = DefaultPhilippinesMap.centerZoom.toDouble(),
+    val showServiceAreaOutline: Boolean = false,
     val viewportBounds: MapViewportBounds = DefaultPhilippinesViewportBounds,
     val cameraCommand: MapCameraCommand? = null,
     val showRouteSetupDialog: Boolean = false,
@@ -377,6 +379,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val otdrSession: OtdrSession? = null,
         val cameraCenter: LatLngPoint = LatLngPoint(DefaultPhilippinesMap.centerLat, DefaultPhilippinesMap.centerLng),
         val cameraZoom: Double = DefaultPhilippinesMap.centerZoom.toDouble(),
+        val showServiceAreaOutline: Boolean = false,
         val viewportBounds: MapViewportBounds = DefaultPhilippinesViewportBounds,
         val cameraCommand: MapCameraCommand? = null,
         val showRouteSetupDialog: Boolean = false,
@@ -438,6 +441,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             gpsTelemetry = gps,
             cameraCenter = t.cameraCenter,
             cameraZoom = t.cameraZoom,
+            showServiceAreaOutline = t.showServiceAreaOutline,
             viewportBounds = t.viewportBounds,
             cameraCommand = t.cameraCommand,
             showRouteSetupDialog = t.showRouteSetupDialog,
@@ -481,6 +485,14 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
                     } else if (!svcArea.promptDismissed) {
                         transient.value = transient.value.copy(showServiceAreaPrompt = true)
                     }
+                }
+                val shouldShowAreaBox = GeoMath.shouldShowServiceAreaOutline(
+                    config = svcArea,
+                    cameraCenter = latestCameraCenter,
+                    cameraZoom = latestCameraZoom
+                )
+                if (shouldShowAreaBox != transient.value.showServiceAreaOutline) {
+                    transient.value = transient.value.copy(showServiceAreaOutline = shouldShowAreaBox)
                 }
                 val activeMap = settings.activeMap
                 if (activeMap.id != lastLoadedMapId) {
@@ -777,6 +789,14 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun onCameraMoving(center: LatLngPoint, zoom: Double) {
         latestCameraCenter = center
         latestCameraZoom = zoom
+        val shouldShow = GeoMath.shouldShowServiceAreaOutline(
+            config = uiState.value.settings.serviceArea,
+            cameraCenter = center,
+            cameraZoom = zoom
+        )
+        if (shouldShow != transient.value.showServiceAreaOutline) {
+            transient.value = transient.value.copy(showServiceAreaOutline = shouldShow)
+        }
     }
 
     fun onCameraBoundsChanged(bounds: ServiceAreaBounds) {
@@ -788,10 +808,30 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     fun onCameraCenterChanged(center: LatLngPoint, zoom: Double) {
         latestCameraCenter = center
         latestCameraZoom = zoom
-        transient.value = transient.value.copy(cameraCenter = center, cameraZoom = zoom)
+        val shouldShow = GeoMath.shouldShowServiceAreaOutline(
+            config = uiState.value.settings.serviceArea,
+            cameraCenter = center,
+            cameraZoom = zoom
+        )
+        transient.value = transient.value.copy(
+            cameraCenter = center,
+            cameraZoom = zoom,
+            showServiceAreaOutline = shouldShow
+        )
         viewModelScope.launch {
             preferencesRepository.setLastCamera(center.latitude, center.longitude, zoom)
         }
+    }
+
+    private suspend fun autoExpandServiceAreaIfNeeded(points: List<LatLngPoint>) {
+        if (points.isEmpty()) return
+        val currentArea = preferencesRepository.settingsFlow.first().serviceArea
+        val expanded = GeoMath.expandServiceAreaIfNeeded(
+            config = currentArea,
+            points = points,
+            minZoom = uiState.value.viewportBounds.minZoom
+        ) ?: return
+        preferencesRepository.saveServiceArea(expanded)
     }
 
     // --- Home Service Area Configuration & Snap ---
@@ -1590,6 +1630,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             repository.saveRoute(route, vertices)
+            autoExpandServiceAreaIfNeeded(session.vertices)
             soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 mode = MapInteractionMode.IDLE,
@@ -2717,6 +2758,7 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             repository.saveRoute(updatedRoute, updatedVerts)
+            autoExpandServiceAreaIfNeeded(edit.vertices)
             soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 mode = MapInteractionMode.IDLE,
@@ -3607,11 +3649,15 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
         val preview = transient.value.importPreview ?: return
         val tech = uiState.value.settings.technicianName
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            val importedRoutePoints = withContext(Dispatchers.IO) {
                 val (routesToSave, pinsToSave, repairsToSave) =
                     ConflictDetector.resolveConflictsAndBuildMutations(preview, tech)
                 repository.applySyncImport(routesToSave, pinsToSave, repairsToSave)
+                routesToSave.flatMap { (_, verts) ->
+                    verts.map { LatLngPoint(it.latitude, it.longitude) }
+                }
             }
+            autoExpandServiceAreaIfNeeded(importedRoutePoints)
             soundEffects.play(SoundCue.SUCCESS_SAVE)
             transient.value = transient.value.copy(
                 importPreview = null,

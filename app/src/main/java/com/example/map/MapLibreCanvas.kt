@@ -2,6 +2,10 @@ package com.example.map
 
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.PointF
 import android.graphics.RectF
 import android.view.View
@@ -20,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.db.AssetPinEntity
+import com.example.data.db.AssetType
 import com.example.data.db.FiberRouteWithDetails
 import com.example.data.db.LabelDensity
 import com.example.data.db.MapStyleMode
@@ -40,6 +45,8 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapLibreMapOptions
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.module.http.HttpRequestUtil
+import org.maplibre.android.net.ConnectivityReceiver
 import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
@@ -53,6 +60,13 @@ import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
 import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
 import org.maplibre.android.style.layers.PropertyFactory.fillColor
 import org.maplibre.android.style.layers.PropertyFactory.fillOpacity
+import org.maplibre.android.style.layers.PropertyFactory.iconAllowOverlap
+import org.maplibre.android.style.layers.PropertyFactory.iconIgnorePlacement
+import org.maplibre.android.style.layers.PropertyFactory.iconImage
+import org.maplibre.android.style.layers.PropertyFactory.iconOpacity
+import org.maplibre.android.style.layers.PropertyFactory.iconRotate
+import org.maplibre.android.style.layers.PropertyFactory.iconRotationAlignment
+import org.maplibre.android.style.layers.PropertyFactory.iconSize
 import org.maplibre.android.style.layers.PropertyFactory.lineCap
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineDasharray
@@ -68,7 +82,9 @@ import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
 import org.maplibre.android.style.layers.PropertyFactory.textIgnorePlacement
 import org.maplibre.android.style.layers.PropertyFactory.textOffset
 import org.maplibre.android.style.layers.PropertyFactory.textOpacity
+import org.maplibre.android.style.layers.PropertyFactory.textRadialOffset
 import org.maplibre.android.style.layers.PropertyFactory.textSize
+import org.maplibre.android.style.layers.PropertyFactory.textVariableAnchor
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.VectorSource
@@ -78,8 +94,10 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.MultiLineString
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.sin
 
 data class MapCameraCommand(
     val id: Long,
@@ -111,7 +129,8 @@ data class MapRenderData(
     val otdrSuspectRepairUuids: Set<String>,
     val gpsTelemetry: GpsTelemetry,
     val showOfflineGrid: Boolean,
-    val serviceAreaConfig: ServiceAreaConfig? = null
+    val serviceAreaConfig: ServiceAreaConfig? = null,
+    val showServiceAreaOutline: Boolean = false
 )
 
 private object LayerIds {
@@ -223,7 +242,9 @@ fun MapLibreCanvas(
 
     remember(context) {
         MapLibre.getInstance(context)
+        ConnectivityReceiver.instance(context).setConnected(true)
         MapLibre.setConnected(true)
+        HttpRequestUtil.setPrintRequestUrlOnFailure(true)
     }
 
     val latestOnMapTap by rememberUpdatedState(onMapTap)
@@ -247,6 +268,9 @@ fun MapLibreCanvas(
     var styleRetryNonce by remember { mutableStateOf(0) }
 
     val mapView = remember {
+        MapLibre.getInstance(context)
+        ConnectivityReceiver.instance(context).setConnected(true)
+        MapLibre.setConnected(true)
         val options = MapLibreMapOptions.createFromAttributes(context, null).apply {
             textureMode(false)
             crossSourceCollisions(false)
@@ -256,8 +280,12 @@ fun MapLibreCanvas(
             onCreate(null)
             addOnDidFailLoadingMapListener { errorMsg ->
                 android.util.Log.e("FiberTraceMap", "MapLibre load error: $errorMsg")
-                if (latestHasTileSource && styleRetryNonce < 3) {
-                    styleRetryNonce += 1
+                post {
+                    ConnectivityReceiver.instance(context).setConnected(true)
+                    MapLibre.setConnected(true)
+                    if (latestHasTileSource && styleRetryNonce < 3) {
+                        styleRetryNonce += 1
+                    }
                 }
             }
         }
@@ -358,8 +386,13 @@ fun MapLibreCanvas(
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> lifecycleTracker.handleStart()
+                Lifecycle.Event.ON_START -> {
+                    ConnectivityReceiver.instance(context).setConnected(true)
+                    MapLibre.setConnected(true)
+                    lifecycleTracker.handleStart()
+                }
                 Lifecycle.Event.ON_RESUME -> {
+                    ConnectivityReceiver.instance(context).setConnected(true)
                     MapLibre.setConnected(true)
                     lifecycleTracker.handleResume()
                 }
@@ -389,9 +422,15 @@ fun MapLibreCanvas(
     // Apply style cleanly when tile URLs, glyphs URL, theme mode, or label density changes
     LaunchedEffect(mapInstance, pmtilesHttpUrl, tilesUrlTemplate, mapMetadata, glyphsUrlTemplate, styleMode, labelDensity, styleRetryNonce) {
         val map = mapInstance ?: return@LaunchedEffect
-        if (styleRetryNonce > 0) {
+        val hasVectorTiles = !tilesUrlTemplate.isNullOrBlank() || !pmtilesHttpUrl.isNullOrBlank()
+        if (!hasVectorTiles) {
+            // Avoid double-loading an empty vector-less style while the local PMTiles server
+            // mounts during cold startup. Only apply grid fallback if server is still absent.
+            kotlinx.coroutines.delay(500L)
+        } else if (styleRetryNonce > 0) {
             kotlinx.coroutines.delay(350L)
         }
+        ConnectivityReceiver.instance(context).setConnected(true)
         MapLibre.setConnected(true)
         styleReady = false
         val styleJson = MapStyleBuilder.buildStyleJson(
@@ -408,6 +447,7 @@ fun MapLibreCanvas(
             pushRenderDataToStyle(style, latestRenderData)
             updatePulseLayers(style, latestPulseProgress, latestRenderData)
             styleReady = true
+            map.triggerRepaint()
             mapView.invalidate()
         }
     }
@@ -876,6 +916,7 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
     ).forEach(::addEmptySource)
 
     val dataFade = TransitionOptions(340L, 0L)
+    registerOverlaySymbolBitmaps(style)
 
     if (style.getLayer(LayerIds.LYR_GRID) == null) {
         val hasEarthBase = style.getLayer("earth-base") != null
@@ -918,24 +959,6 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
                     lineJoin(Property.LINE_JOIN_ROUND)
                 )
                 lineOpacityTransition = dataFade
-            }
-        )
-    }
-
-    if (style.getLayer(LayerIds.LYR_SERVICE_AREA_LABEL) == null) {
-        style.addLayer(
-            SymbolLayer(LayerIds.LYR_SERVICE_AREA_LABEL, LayerIds.SRC_SERVICE_AREA_LINE).apply {
-                setProperties(
-                    textField(Expression.get("areaName")),
-                    textFont(arrayOf("Noto Sans Regular")),
-                    textSize(10.5f),
-                    textColor(if (isNight) "#7DD3FC" else "#0369A1"),
-                    textHaloColor(haloColor),
-                    textHaloWidth(1.8f),
-                    textOffset(arrayOf(0f, -1.0f)),
-                    textAllowOverlap(false)
-                )
-                textOpacityTransition = dataFade
             }
         )
     }
@@ -1029,22 +1052,6 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         )
     }
 
-    if (style.getLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT) == null) {
-        style.addLayer(
-            SymbolLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT, LayerIds.SRC_CORRIDOR_BADGES).apply {
-                setProperties(
-                    textField(Expression.get("count")),
-                    textFont(arrayOf("Noto Sans Regular")),
-                    textSize(11f),
-                    textColor("#FFFFFF"),
-                    textAllowOverlap(true),
-                    textIgnorePlacement(true)
-                )
-                textOpacityTransition = dataFade
-            }
-        )
-    }
-
     if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_GLOW) == null) {
         style.addLayer(
             LineLayer(LayerIds.LYR_REPAIR_SPANS_GLOW, LayerIds.SRC_REPAIR_SPANS).apply {
@@ -1085,54 +1092,36 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         )
     }
 
+    // Perpendicular "necklace" crossbar sitting strictly across the fiber cable width
     if (style.getLayer(LayerIds.LYR_REPAIR_POINTS) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_REPAIR_POINTS, LayerIds.SRC_REPAIR_POINTS).apply {
+            SymbolLayer(LayerIds.LYR_REPAIR_POINTS, LayerIds.SRC_REPAIR_POINTS).apply {
                 setProperties(
-                    circleColor(Expression.get("color")),
-                    circleRadius(6.5f),
-                    circleStrokeColor("#FFFFFF"),
-                    circleStrokeWidth(2f),
-                    circleOpacity(Expression.get("opacity"))
+                    iconImage(Expression.get("iconId")),
+                    iconSize(0.38f),
+                    iconRotate(Expression.get("bearing")),
+                    iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(true),
+                    iconOpacity(Expression.get("opacity"))
                 )
-                circleOpacityTransition = dataFade
-                circleColorTransition = dataFade
+                iconOpacityTransition = dataFade
             }
         )
     }
 
+    // Distinct shape symbols per AssetType (Square, Diamond, Triangle, Coil Ring, Hexagon, Star)
     if (style.getLayer(LayerIds.LYR_PIN_CIRCLES) == null) {
         style.addLayer(
-            CircleLayer(LayerIds.LYR_PIN_CIRCLES, LayerIds.SRC_PINS).apply {
+            SymbolLayer(LayerIds.LYR_PIN_CIRCLES, LayerIds.SRC_PINS).apply {
                 setProperties(
-                    circleColor(Expression.get("color")),
-                    circleRadius(7.5f),
-                    circleStrokeColor("#FFFFFF"),
-                    circleStrokeWidth(2f),
-                    circleOpacity(Expression.get("opacity"))
+                    iconImage(Expression.get("iconId")),
+                    iconSize(0.44f),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(true),
+                    iconOpacity(Expression.get("opacity"))
                 )
-                circleOpacityTransition = dataFade
-                circleColorTransition = dataFade
-                circleRadiusTransition = dataFade
-            }
-        )
-    }
-
-    if (style.getLayer(LayerIds.LYR_PIN_LABELS) == null) {
-        style.addLayer(
-            SymbolLayer(LayerIds.LYR_PIN_LABELS, LayerIds.SRC_PINS).apply {
-                setProperties(
-                    textField(Expression.get("label")),
-                    textFont(arrayOf("Noto Sans Regular")),
-                    textSize(11f),
-                    textOffset(arrayOf(0f, 1.4f)),
-                    textColor(labelColor),
-                    textHaloColor(haloColor),
-                    textHaloWidth(1.8f),
-                    textOpacity(Expression.get("opacity")),
-                    textAllowOverlap(false)
-                )
-                textOpacityTransition = dataFade
+                iconOpacityTransition = dataFade
             }
         )
     }
@@ -1162,23 +1151,6 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
                     circleStrokeWidth(1.5f)
                 )
                 circleOpacityTransition = dataFade
-            }
-        )
-    }
-
-    if (style.getLayer(LayerIds.LYR_DRAFT_MIDPOINTS_PLUS) == null) {
-        style.addLayer(
-            SymbolLayer(LayerIds.LYR_DRAFT_MIDPOINTS_PLUS, LayerIds.SRC_DRAFT_MIDPOINTS).apply {
-                setProperties(
-                    textField("+"),
-                    textFont(arrayOf("Noto Sans Regular")),
-                    textSize(13f),
-                    textColor(if (isNight) "#E2F8FF" else "#0F172A"),
-                    textOpacity(0.82f),
-                    textAllowOverlap(true),
-                    textIgnorePlacement(true)
-                )
-                textOpacityTransition = dataFade
             }
         )
     }
@@ -1263,25 +1235,6 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         )
     }
 
-    if (style.getLayer(LayerIds.LYR_OTDR_LABEL) == null) {
-        style.addLayer(
-            SymbolLayer(LayerIds.LYR_OTDR_LABEL, LayerIds.SRC_OTDR_FAULT).apply {
-                setProperties(
-                    textField("OTDR FAULT"),
-                    textFont(arrayOf("Noto Sans Regular")),
-                    textSize(11f),
-                    textOffset(arrayOf(0f, -1.8f)),
-                    textColor("#FFFFFF"),
-                    textHaloColor("#FF3D57"),
-                    textHaloWidth(2.2f),
-                    textAllowOverlap(true),
-                    textIgnorePlacement(true)
-                )
-                textOpacityTransition = dataFade
-            }
-        )
-    }
-
     if (style.getLayer(LayerIds.LYR_GPS_HALO) == null) {
         style.addLayer(
             CircleLayer(LayerIds.LYR_GPS_HALO, LayerIds.SRC_GPS_PUCK).apply {
@@ -1308,6 +1261,301 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
             }
         )
     }
+
+    // All label layers are added strictly ABOVE dots/icons so text never hides behind markers
+    if (style.getLayer(LayerIds.LYR_DRAFT_MIDPOINTS_PLUS) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_DRAFT_MIDPOINTS_PLUS, LayerIds.SRC_DRAFT_MIDPOINTS).apply {
+                setProperties(
+                    textField("+"),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(13f),
+                    textColor(if (isNight) "#E2F8FF" else "#0F172A"),
+                    textOpacity(0.85f),
+                    textAllowOverlap(true),
+                    textIgnorePlacement(true)
+                )
+                textOpacityTransition = dataFade
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_CORRIDOR_BADGE_TXT, LayerIds.SRC_CORRIDOR_BADGES).apply {
+                setProperties(
+                    textField(Expression.get("count")),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(11f),
+                    textColor("#FFFFFF"),
+                    textAllowOverlap(true),
+                    textIgnorePlacement(true)
+                )
+                textOpacityTransition = dataFade
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_SERVICE_AREA_LABEL) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_SERVICE_AREA_LABEL, LayerIds.SRC_SERVICE_AREA_LINE).apply {
+                setProperties(
+                    textField(Expression.get("areaName")),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(10.5f),
+                    textColor(if (isNight) "#7DD3FC" else "#0369A1"),
+                    textHaloColor(haloColor),
+                    textHaloWidth(1.8f),
+                    textOffset(arrayOf(0f, -1.0f)),
+                    textAllowOverlap(false)
+                )
+                textOpacityTransition = dataFade
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_PIN_LABELS) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_PIN_LABELS, LayerIds.SRC_PINS).apply {
+                setProperties(
+                    textField(Expression.get("label")),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(11f),
+                    textVariableAnchor(
+                        arrayOf(
+                            Property.TEXT_ANCHOR_TOP,
+                            Property.TEXT_ANCHOR_BOTTOM,
+                            Property.TEXT_ANCHOR_LEFT,
+                            Property.TEXT_ANCHOR_RIGHT
+                        )
+                    ),
+                    textRadialOffset(1.35f),
+                    textColor(labelColor),
+                    textHaloColor(haloColor),
+                    textHaloWidth(2.0f),
+                    textOpacity(Expression.get("opacity")),
+                    textAllowOverlap(false)
+                )
+                textOpacityTransition = dataFade
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_OTDR_LABEL) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_OTDR_LABEL, LayerIds.SRC_OTDR_FAULT).apply {
+                setProperties(
+                    textField("OTDR FAULT"),
+                    textFont(arrayOf("Noto Sans Regular")),
+                    textSize(11f),
+                    textOffset(arrayOf(0f, -1.8f)),
+                    textColor("#FFFFFF"),
+                    textHaloColor("#FF3D57"),
+                    textHaloWidth(2.2f),
+                    textAllowOverlap(true),
+                    textIgnorePlacement(true)
+                )
+                textOpacityTransition = dataFade
+            }
+        )
+    }
+}
+
+private object OverlayIconIds {
+    const val PIN_OLT = "ft-pin-olt"
+    const val PIN_OLT_DIM = "ft-pin-olt-dim"
+    const val PIN_NAP = "ft-pin-nap"
+    const val PIN_NAP_DIM = "ft-pin-nap-dim"
+    const val PIN_SC = "ft-pin-sc"
+    const val PIN_SC_DIM = "ft-pin-sc-dim"
+    const val PIN_POLE = "ft-pin-pole"
+    const val PIN_POLE_DIM = "ft-pin-pole-dim"
+    const val PIN_LOOP = "ft-pin-loop"
+    const val PIN_LOOP_DIM = "ft-pin-loop-dim"
+    const val PIN_ROUTER = "ft-pin-router"
+    const val PIN_ROUTER_DIM = "ft-pin-router-dim"
+
+    const val REPAIR_RED = "ft-repair-red"
+    const val REPAIR_AMBER = "ft-repair-amber"
+    const val REPAIR_DIM = "ft-repair-dim"
+}
+
+private fun registerOverlaySymbolBitmaps(style: Style) {
+    val muted = android.graphics.Color.parseColor("#9E9E9E")
+    val entries = listOf(
+        OverlayIconIds.PIN_OLT to createAssetShapeBitmap(AssetType.OLT, android.graphics.Color.parseColor("#00E5FF")),
+        OverlayIconIds.PIN_OLT_DIM to createAssetShapeBitmap(AssetType.OLT, muted),
+        OverlayIconIds.PIN_NAP to createAssetShapeBitmap(AssetType.NAP, android.graphics.Color.parseColor("#00E676")),
+        OverlayIconIds.PIN_NAP_DIM to createAssetShapeBitmap(AssetType.NAP, muted),
+        OverlayIconIds.PIN_SC to createAssetShapeBitmap(AssetType.SPLICE_CLOSURE, android.graphics.Color.parseColor("#FFB300")),
+        OverlayIconIds.PIN_SC_DIM to createAssetShapeBitmap(AssetType.SPLICE_CLOSURE, muted),
+        OverlayIconIds.PIN_POLE to createAssetShapeBitmap(AssetType.POLE, android.graphics.Color.parseColor("#38BDF8")),
+        OverlayIconIds.PIN_POLE_DIM to createAssetShapeBitmap(AssetType.POLE, muted),
+        OverlayIconIds.PIN_LOOP to createAssetShapeBitmap(AssetType.SLACK_COIL, android.graphics.Color.parseColor("#9D4EDD")),
+        OverlayIconIds.PIN_LOOP_DIM to createAssetShapeBitmap(AssetType.SLACK_COIL, muted),
+        OverlayIconIds.PIN_ROUTER to createAssetShapeBitmap(AssetType.ROUTER, android.graphics.Color.parseColor("#EC4899")),
+        OverlayIconIds.PIN_ROUTER_DIM to createAssetShapeBitmap(AssetType.ROUTER, muted),
+        OverlayIconIds.REPAIR_RED to createRepairNecklaceBitmap(android.graphics.Color.parseColor("#FF3D57")),
+        OverlayIconIds.REPAIR_AMBER to createRepairNecklaceBitmap(android.graphics.Color.parseColor("#FFB300")),
+        OverlayIconIds.REPAIR_DIM to createRepairNecklaceBitmap(muted)
+    )
+    entries.forEach { (id, bmp) ->
+        if (style.getImage(id) == null) {
+            style.addImage(id, bmp)
+        }
+    }
+}
+
+private fun createAssetShapeBitmap(type: AssetType, fillColorInt: Int): Bitmap {
+    val size = 64
+    val cx = size / 2f
+    val cy = size / 2f
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = fillColorInt
+    }
+    val whiteStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 5.5f
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        color = android.graphics.Color.WHITE
+    }
+    val outerHairline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 7.5f
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        color = android.graphics.Color.argb(110, 11, 17, 30)
+    }
+
+    when (type) {
+        AssetType.NAP -> {
+            val rect = RectF(cx - 18f, cy - 18f, cx + 18f, cy + 18f)
+            canvas.drawRoundRect(rect, 7f, 7f, outerHairline)
+            canvas.drawRoundRect(rect, 7f, 7f, fillPaint)
+            canvas.drawRoundRect(rect, 7f, 7f, whiteStroke)
+        }
+        AssetType.SPLICE_CLOSURE -> {
+            val r = 21f
+            val path = Path().apply {
+                moveTo(cx, cy - r)
+                lineTo(cx + r, cy)
+                lineTo(cx, cy + r)
+                lineTo(cx - r, cy)
+                close()
+            }
+            canvas.drawPath(path, outerHairline)
+            canvas.drawPath(path, fillPaint)
+            canvas.drawPath(path, whiteStroke)
+        }
+        AssetType.POLE -> {
+            val path = Path().apply {
+                moveTo(cx, cy - 21f)
+                lineTo(cx + 20f, cy + 17f)
+                lineTo(cx - 20f, cy + 17f)
+                close()
+            }
+            canvas.drawPath(path, outerHairline)
+            canvas.drawPath(path, fillPaint)
+            canvas.drawPath(path, whiteStroke)
+        }
+        AssetType.SLACK_COIL -> {
+            val coilRadius = 17f
+            val ringOuter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 11.5f
+                color = android.graphics.Color.WHITE
+            }
+            val ringHair = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 13.5f
+                color = android.graphics.Color.argb(110, 11, 17, 30)
+            }
+            val ringCore = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 7.5f
+                color = fillColorInt
+            }
+            canvas.drawCircle(cx, cy, coilRadius, ringHair)
+            canvas.drawCircle(cx, cy, coilRadius, ringOuter)
+            canvas.drawCircle(cx, cy, coilRadius, ringCore)
+        }
+        AssetType.ROUTER -> {
+            val r = 20.5f
+            val path = Path()
+            for (i in 0 until 6) {
+                val angle = Math.toRadians((60 * i - 30).toDouble())
+                val x = cx + (r * cos(angle)).toFloat()
+                val y = cy + (r * sin(angle)).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close()
+            canvas.drawPath(path, outerHairline)
+            canvas.drawPath(path, fillPaint)
+            canvas.drawPath(path, whiteStroke)
+        }
+        AssetType.OLT -> {
+            val r = 21f
+            val path = Path()
+            for (i in 0 until 8) {
+                val angle = Math.toRadians((45 * i + 22.5))
+                val x = cx + (r * cos(angle)).toFloat()
+                val y = cy + (r * sin(angle)).toFloat()
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            path.close()
+            canvas.drawPath(path, outerHairline)
+            canvas.drawPath(path, fillPaint)
+            canvas.drawPath(path, whiteStroke)
+            val centerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = android.graphics.Color.WHITE
+            }
+            canvas.drawCircle(cx, cy, 4.8f, centerDot)
+        }
+    }
+    return bitmap
+}
+
+/**
+ * Generates a compact perpendicular collar ("necklace") crossbar matching the width of a fiber cable.
+ * Oriented horizontally across the vertical cable axis so `iconRotate(bearing)` keeps it 90 degrees
+ * across the cable at every zoom level.
+ */
+private fun createRepairNecklaceBitmap(coreColorInt: Int): Bitmap {
+    val size = 64
+    val cx = size / 2f
+    val cy = size / 2f
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+
+    val halfLen = 13.5f
+    val darkRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 13.5f
+        strokeCap = Paint.Cap.ROUND
+        color = android.graphics.Color.argb(145, 11, 17, 30)
+    }
+    val whiteCollar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 11.0f
+        strokeCap = Paint.Cap.ROUND
+        color = android.graphics.Color.WHITE
+    }
+    val coreBar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 6.5f
+        strokeCap = Paint.Cap.ROUND
+        color = coreColorInt
+    }
+    canvas.drawLine(cx - halfLen, cy, cx + halfLen, cy, darkRim)
+    canvas.drawLine(cx - halfLen, cy, cx + halfLen, cy, whiteCollar)
+    canvas.drawLine(cx - halfLen, cy, cx + halfLen, cy, coreBar)
+    return bitmap
 }
 
 private fun updatePulseLayers(
@@ -1348,9 +1596,9 @@ private fun pushRenderDataToStyle(
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_GRID)
         ?.setGeoJson(FeatureCollection.fromFeatures(gridFeatures))
 
-    // 1b. Optional Home Service Area boundary outline
+    // 1b. Dynamic Home Service Area boundary outline (hidden when inside/hovering, shown when zoomed out or panned away)
     val svcArea = data.serviceAreaConfig
-    if (svcArea != null && svcArea.isConfigured && svcArea.showBoundaryOutline && svcArea.bounds.isValid) {
+    if (data.showServiceAreaOutline && svcArea != null && svcArea.isConfigured && svcArea.bounds.isValid) {
         val b = svcArea.bounds
         val ring = listOf(
             Point.fromLngLat(b.west, b.south),
@@ -1489,16 +1737,17 @@ private fun pushRenderDataToStyle(
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SOLO_LINES)
         ?.setGeoJson(FeatureCollection.fromFeatures(soloFeatures))
 
-    // 3. Repair spans & repair point markers
+    // 3. Repair spans & perpendicular necklace repair markers
     val spanFeatures = mutableListOf<Feature>()
     val pointRepairFeatures = mutableListOf<Feature>()
     data.repairs.filter { it.isVisible }.forEach { repair ->
         val routeDetails = visibleRouteMap[repair.routeUuid]
         val isDimmed = selectedId != null && repair.routeUuid != selectedId
         val isSuspect = data.otdrSuspectRepairUuids.contains(repair.uuid)
+        val routePts = routeDetails?.vertices?.map { LatLngPoint(it.latitude, it.longitude) }.orEmpty()
         if (repair.repairType == RepairType.REPLACED_SPAN.name && repair.endChainageMeters != null && routeDetails != null) {
             val pts = GeoMath.extractSubPolyline(
-                routeDetails.vertices.map { LatLngPoint(it.latitude, it.longitude) },
+                routePts,
                 repair.startChainageMeters,
                 repair.endChainageMeters
             )
@@ -1510,16 +1759,16 @@ private fun pushRenderDataToStyle(
                 )
             }
         }
+        val cableBearing = GeoMath.bearingAtDistanceDegrees(routePts, repair.startChainageMeters)
+        val repairIconId = when {
+            isDimmed -> OverlayIconIds.REPAIR_DIM
+            isSuspect -> OverlayIconIds.REPAIR_AMBER
+            else -> OverlayIconIds.REPAIR_RED
+        }
         pointRepairFeatures.add(
             Feature.fromGeometry(Point.fromLngLat(repair.startLng, repair.startLat)).apply {
-                addStringProperty(
-                    "color",
-                    when {
-                        isDimmed -> mutedGray
-                        isSuspect -> "#FFB300"
-                        else -> "#FF3D57"
-                    }
-                )
+                addStringProperty("iconId", repairIconId)
+                addNumberProperty("bearing", cableBearing.toFloat())
                 addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
                 addBooleanProperty("isSuspect", isSuspect)
             }
@@ -1530,24 +1779,24 @@ private fun pushRenderDataToStyle(
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_REPAIR_POINTS)
         ?.setGeoJson(FeatureCollection.fromFeatures(pointRepairFeatures))
 
-    // 4. Asset Pins
+    // 4. Asset Pins with distinct vector shapes per AssetType
     val pinFeatures = data.pins.filter { it.isVisible }.map { pin ->
         val isDimmed = selectedId != null && pin.routeUuid != selectedId
-        val pinColor = when {
-            isDimmed -> mutedGray
-            pin.assetType == "OLT" -> "#00E5FF"
-            pin.assetType == "NAP" -> "#00E676"
-            pin.assetType == "SPLICE_CLOSURE" -> "#FFB300"
-            pin.assetType == "SLACK_COIL" -> "#9D4EDD"
-            else -> "#38BDF8"
+        val iconId = when (pin.assetType) {
+            AssetType.OLT.name -> if (isDimmed) OverlayIconIds.PIN_OLT_DIM else OverlayIconIds.PIN_OLT
+            AssetType.NAP.name -> if (isDimmed) OverlayIconIds.PIN_NAP_DIM else OverlayIconIds.PIN_NAP
+            AssetType.SPLICE_CLOSURE.name -> if (isDimmed) OverlayIconIds.PIN_SC_DIM else OverlayIconIds.PIN_SC
+            AssetType.SLACK_COIL.name -> if (isDimmed) OverlayIconIds.PIN_LOOP_DIM else OverlayIconIds.PIN_LOOP
+            AssetType.ROUTER.name -> if (isDimmed) OverlayIconIds.PIN_ROUTER_DIM else OverlayIconIds.PIN_ROUTER
+            else -> if (isDimmed) OverlayIconIds.PIN_POLE_DIM else OverlayIconIds.PIN_POLE
         }
-        val displayLabel = if (pin.assetType == "SLACK_COIL" && pin.loopMeters > 0.0) {
+        val displayLabel = if (pin.assetType == AssetType.SLACK_COIL.name && pin.loopMeters > 0.0) {
             "${pin.label} (+${GeoMath.formatCompactMeters(pin.loopMeters)})"
         } else {
             pin.label
         }
         Feature.fromGeometry(Point.fromLngLat(pin.longitude, pin.latitude)).apply {
-            addStringProperty("color", pinColor)
+            addStringProperty("iconId", iconId)
             addStringProperty("label", displayLabel)
             addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
         }

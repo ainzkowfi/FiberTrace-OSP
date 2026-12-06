@@ -11,7 +11,8 @@ enum class AssetType(val label: String, val shortCode: String) {
     NAP("NAP / Splitter", "NAP"),
     SPLICE_CLOSURE("Splice Closure", "SC"),
     POLE("Utility Pole", "POLE"),
-    SLACK_COIL("Service Loop", "LOOP")
+    SLACK_COIL("Service Loop", "LOOP"),
+    ROUTER("Router / Switch", "RTR")
 }
 
 enum class RepairType(val label: String) {

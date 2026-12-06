@@ -178,6 +178,135 @@ fun MapSettingsSheet(
                 }
             }
 
+            // Display & Feedback Section Card (Map Theme moved from navbar into Settings top)
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "Display & Audio",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Text("Map Theme", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        SegmentedButton(
+                            selected = settings.mapStyleMode == MapStyleMode.DAY_GLARE,
+                            onClick = { onStyleModeChange(MapStyleMode.DAY_GLARE) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            icon = {},
+                            modifier = Modifier.testTag("style_day_glare_chip")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.WbSunny, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Day-Glare", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        SegmentedButton(
+                            selected = settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE,
+                            onClick = { onStyleModeChange(MapStyleMode.NIGHT_OUTAGE) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            icon = {},
+                            modifier = Modifier.testTag("style_night_outage_chip")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.DarkMode, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Text("Night Outage", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+
+                    Text("Map Labels", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val densities = LabelDensity.entries
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        densities.forEachIndexed { idx, density ->
+                            SegmentedButton(
+                                selected = settings.labelDensity == density,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onLabelDensityChange(density)
+                                },
+                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = densities.size),
+                                icon = {},
+                                modifier = Modifier.testTag("label_density_${density.name}")
+                            ) {
+                                Text(
+                                    text = density.label,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (settings.soundEffectsEnabled) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHighest
+                                        }
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = if (settings.soundEffectsEnabled) {
+                                        Icons.AutoMirrored.Filled.VolumeUp
+                                    } else {
+                                        Icons.AutoMirrored.Filled.VolumeOff
+                                    },
+                                    contentDescription = null,
+                                    tint = if (settings.soundEffectsEnabled) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Text("Sound Effects", style = MaterialTheme.typography.titleSmall)
+                        }
+                        Switch(
+                            checked = settings.soundEffectsEnabled,
+                            onCheckedChange = { enabled ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSoundEffectsChange(enabled)
+                            },
+                            modifier = Modifier.testTag("sound_effects_switch")
+                        )
+                    }
+                }
+            }
+
             // Offline Maps Section Card
             Surface(
                 shape = RoundedCornerShape(24.dp),
@@ -543,135 +672,6 @@ fun MapSettingsSheet(
                                 onToggleServiceAreaOutline(enabled)
                             },
                             modifier = Modifier.testTag("service_area_outline_switch")
-                        )
-                    }
-                }
-            }
-
-            // Display & Feedback Section Card (Segmented Controls + Switch)
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        "Display & Audio",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-
-                    Text("Map Theme", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        SegmentedButton(
-                            selected = settings.mapStyleMode == MapStyleMode.DAY_GLARE,
-                            onClick = { onStyleModeChange(MapStyleMode.DAY_GLARE) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            icon = {},
-                            modifier = Modifier.testTag("style_day_glare_chip")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Default.WbSunny, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text("Day-Glare", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        SegmentedButton(
-                            selected = settings.mapStyleMode == MapStyleMode.NIGHT_OUTAGE,
-                            onClick = { onStyleModeChange(MapStyleMode.NIGHT_OUTAGE) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            icon = {},
-                            modifier = Modifier.testTag("style_night_outage_chip")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Default.DarkMode, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text("Night Outage", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-
-                    Text("Map Labels", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    val densities = LabelDensity.entries
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        densities.forEachIndexed { idx, density ->
-                            SegmentedButton(
-                                selected = settings.labelDensity == density,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onLabelDensityChange(density)
-                                },
-                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = densities.size),
-                                icon = {},
-                                modifier = Modifier.testTag("label_density_${density.name}")
-                            ) {
-                                Text(
-                                    text = density.label,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (settings.soundEffectsEnabled) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceContainerHighest
-                                        }
-                                    )
-                            ) {
-                                Icon(
-                                    imageVector = if (settings.soundEffectsEnabled) {
-                                        Icons.AutoMirrored.Filled.VolumeUp
-                                    } else {
-                                        Icons.AutoMirrored.Filled.VolumeOff
-                                    },
-                                    contentDescription = null,
-                                    tint = if (settings.soundEffectsEnabled) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Text("Sound Effects", style = MaterialTheme.typography.titleSmall)
-                        }
-                        Switch(
-                            checked = settings.soundEffectsEnabled,
-                            onCheckedChange = { enabled ->
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSoundEffectsChange(enabled)
-                            },
-                            modifier = Modifier.testTag("sound_effects_switch")
                         )
                     }
                 }

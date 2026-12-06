@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Loopback HTTP access for embedded offline PMTiles range server -->
+    <!-- Loopback HTTP access & ConnectivityReceiver compatibility for offline PMTiles range server -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Pure hardware GPS (LocationManager.GPS_PROVIDER) -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
