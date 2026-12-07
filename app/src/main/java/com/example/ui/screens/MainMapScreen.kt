@@ -155,6 +155,7 @@ import com.example.ui.components.EditRouteActionDock
 import com.example.ui.components.MapSettingsSheet
 import com.example.media.PhotoAttachmentCodec
 import com.example.ui.components.OtdrActionDock
+import com.example.ui.components.OtdrLiveCountdownPill
 import com.example.ui.components.OtdrSetupSheet
 import com.example.ui.components.PhotoAttachmentsDialog
 import com.example.ui.components.PinInspectionActionDock
@@ -168,24 +169,16 @@ import com.example.ui.components.RepairPickActionDock
 import com.example.ui.components.RoadMeasureActionDock
 import com.example.ui.components.RouteInspectionActionDock
 import com.example.ui.components.RouteSetupDialog
-import com.example.ui.components.TopDrawingInfoCard
-import com.example.ui.components.TopEditPinInfoCard
-import com.example.ui.components.TopEditRouteInfoCard
-import com.example.ui.components.TopOtdrInfoCard
-import com.example.ui.components.TopPinInspectionInfoCard
-import com.example.ui.components.TopRepairInspectionInfoCard
-import com.example.ui.components.TopRepairPickInfoCard
-import com.example.ui.components.TopRoadMeasureInfoCard
-import com.example.ui.components.TopRouteInspectionInfoCard
+import com.example.ui.components.TopGlassMicroPill
 import com.example.ui.components.TopStatDetailModal
 import com.example.ui.components.TopStatModalKind
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.FiberEmerald
 import com.example.ui.theme.InterFamily
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OpticalCyan
 import com.example.ui.theme.SignalAmber
 import com.example.ui.theme.TabularMonoSmall
+import com.example.viewmodel.ActiveOverlayState
 import com.example.viewmodel.DrawingInputMode
 import com.example.viewmodel.EditRouteToolTab
 import com.example.viewmodel.ExtendDirection
@@ -194,10 +187,10 @@ import com.example.viewmodel.MainUiState
 import com.example.viewmodel.MapInteractionMode
 import com.example.viewmodel.StatusFeedback
 import com.example.viewmodel.VisualBurst
+import com.example.viewmodel.resolveActiveOverlayState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -328,9 +321,48 @@ fun MainMapScreen(
     var showEditPinMetadataDialog by remember { mutableStateOf(false) }
     var photoModalPinUuid by remember { mutableStateOf<String?>(null) }
     var photoModalRepairUuid by remember { mutableStateOf<String?>(null) }
+    var isCameraGestureActive by remember { mutableStateOf(false) }
+    var isHudAutoHidden by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val roadFeatureProvider = remember { MapRoadFeatureProvider() }
+
+    val overlayState = remember(state) {
+        if (state.activeOverlayState != ActiveOverlayState.Idle) {
+            state.activeOverlayState
+        } else {
+            resolveActiveOverlayState(
+                mode = state.mode,
+                routes = state.routes,
+                selectedRouteUuid = state.selectedRouteUuid,
+                selectedPin = state.selectedPin,
+                selectedRepair = state.selectedRepair,
+                anchorBubble = state.anchorBubble,
+                drawingSession = state.drawingSession,
+                roadMeasureSession = state.roadMeasureSession,
+                routeEditSession = state.routeEditSession,
+                pinEditSession = state.pinEditSession,
+                repairPickSession = state.repairPickSession,
+                otdrSession = state.otdrSession
+            )
+        }
+    }
+
+    LaunchedEffect(isCameraGestureActive) {
+        if (isCameraGestureActive) {
+            fabExpanded = false
+            isHudAutoHidden = true
+        } else {
+            delay(600L)
+            isHudAutoHidden = false
+        }
+    }
+
+    val hudVisibilityAlpha by animateFloatAsState(
+        targetValue = if (!isHudAutoHidden) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "hud_gesture_fade_alpha"
+    )
 
     LaunchedEffect(toastEvents) {
         toastEvents.collect { message ->
@@ -342,14 +374,31 @@ fun MainMapScreen(
         state.mode,
         state.selectedRouteUuid,
         state.selectedPin,
-        state.selectedRepair
+        state.selectedRepair,
+        state.anchorBubble,
+        state.showMapSettingsSheet,
+        state.showPlantManagerSheet,
+        state.showRouteSetupDialog,
+        state.showOtdrSetupSheet,
+        state.repairHistoryRouteUuid,
+        state.showServiceAreaPrompt
     ) {
         if (state.mode != MapInteractionMode.IDLE ||
             state.selectedRouteUuid != null ||
             state.selectedPin != null ||
-            state.selectedRepair != null
+            state.selectedRepair != null ||
+            state.anchorBubble != null
         ) {
             fabExpanded = false
+        }
+        if (state.showMapSettingsSheet ||
+            state.showPlantManagerSheet ||
+            state.showRouteSetupDialog ||
+            state.showOtdrSetupSheet ||
+            state.repairHistoryRouteUuid != null ||
+            state.showServiceAreaPrompt
+        ) {
+            activeStatModal = null
         }
     }
 
@@ -398,7 +447,7 @@ fun MainMapScreen(
     }
 
     // System Back handling for active modals/modes/selections
-    BackHandler(enabled = activeStatModal != null || state.mode != MapInteractionMode.IDLE || state.selectedRouteUuid != null || state.selectedPin != null || state.selectedRepair != null || fabExpanded) {
+    BackHandler(enabled = activeStatModal != null || state.mode != MapInteractionMode.IDLE || state.anchorBubble != null || state.selectedRouteUuid != null || state.selectedPin != null || state.selectedRepair != null || fabExpanded) {
         when {
             activeStatModal != null -> activeStatModal = null
             fabExpanded -> fabExpanded = false
@@ -547,7 +596,8 @@ fun MainMapScreen(
             onEditVertexDragEnd = onFinishDragEditVertex,
             onCameraCenterChanged = onCameraCenterChanged,
             onCameraMoving = onCameraMoving,
-            onCameraBoundsChanged = onCameraBoundsChanged
+            onCameraBoundsChanged = onCameraBoundsChanged,
+            onCameraGestureActiveChanged = { active -> isCameraGestureActive = active }
         )
 
         // Animated Spatial Burst Ring when dropping dots, snapping fiber, or deleting
@@ -562,17 +612,18 @@ fun MainMapScreen(
         val layoutDirection = LocalLayoutDirection.current
         val safeDrawingPadding = WindowInsets.safeDrawing.asPaddingValues()
 
-        // Subtle Material 3 gradient edge scrims so status bar & phone bottom navbar stay legible over live tiles
+        // Subtle Material 3 gradient edge scrims faded alongside the HUD during map gestures
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .windowInsetsTopHeight(WindowInsets.statusBars)
+                .graphicsLayer { alpha = hudVisibilityAlpha }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.80f),
-                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.25f)
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.72f),
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.18f)
                         )
                     )
                 )
@@ -582,103 +633,51 @@ fun MainMapScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                .graphicsLayer { alpha = hudVisibilityAlpha }
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.25f),
-                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.85f)
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.18f),
+                            MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.78f)
                         )
                     )
                 )
         )
 
-        // TOP FLOATING AREA: Pure Read-Only Stats, Titles, Distances, Dot Counts & Notifications
-        val selectedRoute = state.routes.find { it.route.uuid == state.selectedRouteUuid }
-        val topCardKey: String = when (state.mode) {
-            MapInteractionMode.IDLE -> when {
-                state.selectedRepair != null -> "INSPECT_REPAIR_${state.selectedRepair.uuid}"
-                state.selectedPin != null -> "INSPECT_PIN_${state.selectedPin.uuid}"
-                selectedRoute != null -> "INSPECT_ROUTE_${selectedRoute.route.uuid}"
-                else -> "IDLE_STATS"
-            }
-            MapInteractionMode.DRAWING -> "DRAWING"
-            MapInteractionMode.ROAD_MEASURE -> "ROAD_MEASURE"
-            MapInteractionMode.EDIT_ROUTE -> "EDIT_ROUTE"
-            MapInteractionMode.EDIT_PIN -> "EDIT_PIN"
-            MapInteractionMode.REPAIR_PICK -> "REPAIR_PICK"
-            MapInteractionMode.OTDR_LOCATE -> "OTDR_LOCATE"
-        }
-
+        // TOP-LEFT COMPACT OVERLAY: Liquid Glass Micro-Pill + Pinned OTDR Countdown Pill
         Column(
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .windowInsetsPadding(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 )
                 .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+            horizontalAlignment = Alignment.Start,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            AnimatedContent(
-                targetState = topCardKey,
-                transitionSpec = {
-                    (fadeIn(tween(220)) + slideInVertically(spring(dampingRatio = 0.78f)) { -it / 3 })
-                        .togetherWith(fadeOut(tween(150)) + slideOutVertically { -it / 3 })
+            TopGlassMicroPill(
+                state = state,
+                onStatusClick = {
+                    if (!isHudAutoHidden) {
+                        activeStatModal = TopStatModalKind.GPS
+                    }
                 },
-                label = "top_floating_info_morph"
-            ) { _ ->
-                when (state.mode) {
-                    MapInteractionMode.IDLE -> when {
-                        state.selectedRepair != null -> {
-                            val r = state.selectedRepair
-                            val routeName = state.routes.find { it.route.uuid == r.routeUuid }?.route?.name ?: "Fiber Route"
-                            TopRepairInspectionInfoCard(
-                                repair = r,
-                                routeName = routeName,
-                                onClose = onDismissSelection
-                            )
-                        }
-                        state.selectedPin != null -> {
-                            TopPinInspectionInfoCard(
-                                pin = state.selectedPin,
-                                onClose = onDismissSelection
-                            )
-                        }
-                        selectedRoute != null -> {
-                            TopRouteInspectionInfoCard(
-                                details = selectedRoute,
-                                onClose = onDismissSelection
-                            )
-                        }
-                        else -> TopStatsBar(
-                            state = state,
-                            onStatClick = { kind -> activeStatModal = kind }
-                        )
-                    }
-                    MapInteractionMode.DRAWING -> state.drawingSession?.let {
-                        TopDrawingInfoCard(session = it, onBack = onCancelDrawing)
-                    }
-                    MapInteractionMode.ROAD_MEASURE -> state.roadMeasureSession?.let {
-                        TopRoadMeasureInfoCard(session = it, onBack = onExitRoadMeasure)
-                    }
-                    MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let {
-                        TopEditRouteInfoCard(edit = it, onBack = onCancelEditRoute)
-                    }
-                    MapInteractionMode.EDIT_PIN -> state.pinEditSession?.pin?.let {
-                        TopEditPinInfoCard(pin = it, onBack = onCancelEditPin)
-                    }
-                    MapInteractionMode.REPAIR_PICK -> if (state.repairPickSession?.showRepairForm == false) {
-                        TopRepairPickInfoCard(session = state.repairPickSession, onBack = onCancelRepairPick)
-                    }
-                    MapInteractionMode.OTDR_LOCATE -> state.otdrSession?.let {
-                        TopOtdrInfoCard(otdr = it, gps = state.gpsTelemetry, onBack = onExitOtdr)
-                    }
-                }
+                modifier = Modifier.graphicsLayer { alpha = hudVisibilityAlpha }
+            )
+
+            // OTDR Active Safeguard: always keep live meter countdown pinned at top (alpha = 1f)
+            if (overlayState is ActiveOverlayState.OtdrDriveMode) {
+                OtdrLiveCountdownPill(
+                    otdr = overlayState.session,
+                    gps = state.gpsTelemetry,
+                    onBack = onExitOtdr,
+                    showExitButton = !isHudAutoHidden
+                )
             }
 
             AnimatedVisibility(
-                visible = state.statusFeedback != null,
+                visible = !isHudAutoHidden && state.statusFeedback != null,
                 enter = slideInVertically(spring(dampingRatio = 0.75f)) { -it } + fadeIn(),
                 exit = slideOutVertically { -it } + fadeOut()
             ) {
@@ -692,26 +691,9 @@ fun MainMapScreen(
             }
         }
 
-        // BOTTOM FLOATING AREA: Actions Only (Primary -> Secondary -> Miscellaneous Hierarchy)
-        val bottomSlotKey: String = when (state.mode) {
-            MapInteractionMode.IDLE -> when {
-                state.selectedRepair != null -> "BOTTOM_REPAIR_ACTIONS"
-                state.selectedPin != null -> "BOTTOM_PIN_ACTIONS"
-                selectedRoute != null -> "BOTTOM_ROUTE_ACTIONS"
-                else -> "BOTTOM_IDLE"
-            }
-            MapInteractionMode.DRAWING -> "BOTTOM_DRAWING"
-            MapInteractionMode.ROAD_MEASURE -> "BOTTOM_ROAD_MEASURE"
-            MapInteractionMode.EDIT_ROUTE -> "BOTTOM_EDIT_ROUTE"
-            MapInteractionMode.EDIT_PIN -> "BOTTOM_EDIT_PIN"
-            MapInteractionMode.REPAIR_PICK -> "BOTTOM_REPAIR_PICK"
-            MapInteractionMode.OTDR_LOCATE -> "BOTTOM_OTDR"
-        }
-
-        val showSpeedDial = state.mode == MapInteractionMode.IDLE &&
-            state.selectedRouteUuid == null &&
-            state.selectedPin == null &&
-            state.selectedRepair == null &&
+        // SINGLE-SLOT CONTEXTUAL UI AT BOTTOM
+        val showSpeedDial = !isHudAutoHidden &&
+            overlayState is ActiveOverlayState.Idle &&
             fabExpanded
 
         // Fading backdrop dim scrim so everything except the Add actions menu & center FAB dims smoothly
@@ -852,243 +834,38 @@ fun MainMapScreen(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .windowInsetsPadding(
-                    WindowInsets.navigationBars
-                        .union(WindowInsets.displayCutout)
-                        .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
-                )
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // Bottom Action Anchor Slot
-            AnimatedContent(
-                targetState = bottomSlotKey,
-                transitionSpec = {
-                    (fadeIn(tween(220)) + slideInVertically(spring(dampingRatio = 0.78f)) { it / 3 })
-                        .togetherWith(fadeOut(tween(150)) + slideOutVertically { it / 3 })
-                },
-                label = "bottom_hud_morph"
-            ) { _ ->
-                when (state.mode) {
-                    MapInteractionMode.IDLE -> when {
-                        state.selectedRepair != null -> {
-                            val r = state.selectedRepair
-                            RepairInspectionActionDock(
-                                repair = r,
-                                onClose = onDismissSelection,
-                                onToggleVisibility = { onToggleRepairVisibility(r.uuid, r.isVisible) },
-                                onShareQr = { onExportRepairQr(r) },
-                                onOpenPhotos = { photoModalRepairUuid = r.uuid },
-                                onDelete = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onRequestDeleteRepair(r)
-                                }
-                            )
-                        }
-                        state.selectedPin != null -> {
-                            val pin = state.selectedPin
-                            PinInspectionActionDock(
-                                pin = pin,
-                                onClose = onDismissSelection,
-                                onToggleVisibility = { onTogglePinVisibility(pin.uuid, pin.isVisible) },
-                                onEdit = { onStartEditPin(pin) },
-                                onOpenPhotos = { photoModalPinUuid = pin.uuid },
-                                onDelete = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onRequestDeletePin(pin)
-                                }
-                            )
-                        }
-                        selectedRoute != null -> {
-                            RouteInspectionActionDock(
-                                details = selectedRoute,
-                                onClose = onDismissSelection,
-                                onToggleVisibility = { onToggleRouteVisibility(selectedRoute.route.uuid, selectedRoute.route.isVisible) },
-                                onEdit = { onOpenEditRouteDetails(selectedRoute) },
-                                onDelete = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onRequestDeleteRoute(selectedRoute.route)
-                                },
-                                onOpenHistory = { onOpenRepairHistory(selectedRoute.route.uuid) },
-                                onLaunchOtdr = { onSetShowOtdrSetup(true) },
-                                onShareQr = { onExportRouteQr(selectedRoute) }
-                            )
-                        }
-                        else -> IdleBottomHud(
-                            state = state,
-                            fabExpanded = fabExpanded,
-                            onToggleFab = { fabExpanded = !fabExpanded },
-                            onSetFabExpanded = { expanded -> fabExpanded = expanded },
-                            onCenterGps = {
-                                fabExpanded = false
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onCenterGps()
-                            },
-                            onSnapToHomeServiceArea = {
-                                fabExpanded = false
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSnapToHomeServiceArea()
-                            },
-                            onOpenManager = {
-                                fabExpanded = false
-                                onSetShowPlantManager(true)
-                            },
-                            onOpenSettings = {
-                                fabExpanded = false
-                                onSetShowMapSettings(true)
-                            }
-                        )
-                    }
-                    MapInteractionMode.DRAWING -> state.drawingSession?.let { session ->
-                        DrawingActionDock(
-                            session = session,
-                            onSwitchMode = onSwitchDrawingMode,
-                            onTogglePause = onToggleGpsPause,
-                            onDropCrosshair = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                val roads = if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
-                                    val pointA = session.vertices.lastOrNull() ?: state.cameraCenter
-                                    roadFeatureProvider.queryRoadsBetween(pointA, state.cameraCenter)
-                                } else {
-                                    emptyList()
-                                }
-                                onDropDotCrosshair(roads)
-                            },
-                            onDropGps = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onDropDotGps()
-                            },
-                            onUndo = onUndoDot,
-                            onRedo = onRedoDot,
-                            onCancel = onCancelDrawing,
-                            onSave = onSaveDrawing
-                        )
-                    }
-                    MapInteractionMode.ROAD_MEASURE -> state.roadMeasureSession?.let { session ->
-                        RoadMeasureActionDock(
-                            session = session,
-                            onDropPinCrosshair = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                val pointA = session.vertices.lastOrNull() ?: state.cameraCenter
-                                val roads = roadFeatureProvider.queryRoadsBetween(pointA, state.cameraCenter)
-                                onDropRoadMeasureCrosshair(roads)
-                            },
-                            onUseAsRoute = onConvertMeasuredToRoute,
-                            onCycleSlack = onCycleMeasureSlack,
-                            onCycleLoopReserve = onCycleMeasureLoopReserve,
-                            onUndo = onUndoRoadMeasure,
-                            onRedo = onRedoRoadMeasure,
-                            onClear = onClearRoadMeasure,
-                            onClose = onExitRoadMeasure
-                        )
-                    }
-                    MapInteractionMode.EDIT_ROUTE -> state.routeEditSession?.let { edit ->
-                        EditRouteActionDock(
-                            edit = edit,
-                            onSwitchToolTab = onSwitchEditRouteToolTab,
-                            onSetExtendDirection = onSetEditExtendDirection,
-                            onSwitchMode = onSwitchEditRouteMode,
-                            onTogglePause = onToggleEditGpsPause,
-                            onDropCrosshair = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                val roads = if (edit.inputMode == DrawingInputMode.AUTO_ROAD) {
-                                    val anchor = if (edit.extendDirection == ExtendDirection.FROM_START) {
-                                        edit.vertices.firstOrNull()
-                                    } else {
-                                        edit.vertices.lastOrNull()
-                                    } ?: state.cameraCenter
-                                    roadFeatureProvider.queryRoadsBetween(anchor, state.cameraCenter)
-                                } else {
-                                    emptyList()
-                                }
-                                onDropEditDotCrosshair(roads)
-                            },
-                            onDropGps = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onDropEditDotGps()
-                            },
-                            onUndo = onUndoEditDot,
-                            onRedo = onRedoEditDot,
-                            onSelectPrevDot = onSelectPrevEditVertex,
-                            onSelectNextDot = onSelectNextEditVertex,
-                            onMoveHere = onMoveEditVertexToCrosshair,
-                            onDeleteDot = onDeleteEditVertex,
-                            onFlipOrigin = onFlipEditOrigin,
-                            onCancel = onCancelEditRoute,
-                            onSave = onSaveEditRoute
-                        )
-                    }
-                    MapInteractionMode.EDIT_PIN -> if (state.pinEditSession != null) {
-                        EditPinActionDock(
-                            onMoveHere = onMoveEditPinToCrosshair,
-                            onEditDetails = { showEditPinMetadataDialog = true },
-                            onCancel = onCancelEditPin
-                        )
-                    }
-                    MapInteractionMode.REPAIR_PICK -> {
-                        if (state.repairPickSession?.showRepairForm == false) {
-                            RepairPickActionDock(
-                                session = state.repairPickSession,
-                                onChangeType = onSetRepairPickType,
-                                onSnapCrosshair = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onSnapRepairCrosshair()
-                                },
-                                onSnapGps = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onSnapRepairGps()
-                                },
-                                onCancel = onCancelRepairPick
-                            )
-                        }
-                    }
-                    MapInteractionMode.OTDR_LOCATE -> if (state.otdrSession != null) {
-                        OtdrActionDock(
-                            onCenterGps = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onCenterGps()
-                            },
-                            onLogRepairAtFault = onLogRepairAtOtdrFault,
-                            onExit = onExitOtdr
-                        )
-                    }
-                }
+        // Single-Slot Bottom Contextual Overlay (faded 180ms during pan/zoom gestures)
+        val bottomSlotKey = when (overlayState) {
+            ActiveOverlayState.Idle -> "IDLE"
+            is ActiveOverlayState.CorridorBubble -> "CORRIDOR_BUBBLE"
+            is ActiveOverlayState.FiberInspection.Repair -> "INSPECT_REPAIR_${overlayState.repair.uuid}"
+            is ActiveOverlayState.FiberInspection.Pin -> "INSPECT_PIN_${overlayState.pin.uuid}"
+            is ActiveOverlayState.FiberInspection.Route -> "INSPECT_ROUTE_${overlayState.details.route.uuid}"
+            is ActiveOverlayState.DrawingHud.DrawRoute -> "DRAW_ROUTE"
+            is ActiveOverlayState.DrawingHud.RoadMeasure -> "ROAD_MEASURE"
+            is ActiveOverlayState.DrawingHud.EditRoute -> "EDIT_ROUTE"
+            is ActiveOverlayState.DrawingHud.EditPin -> "EDIT_PIN"
+            is ActiveOverlayState.SnapRepairSheet -> when {
+                overlayState.session.corridorCandidates.isNotEmpty() -> "SNAP_REPAIR_CORRIDOR"
+                overlayState.session.showRepairForm -> "SNAP_REPAIR_FORM"
+                else -> "SNAP_REPAIR_DOCK"
             }
+            is ActiveOverlayState.OtdrDriveMode -> "OTDR_DRIVE"
         }
 
-        // Floating Anchor Bubble Picker when tapping a Shared Fiber Corridor (clamped strictly above bottom HUD stack)
-        AnimatedVisibility(
-            visible = state.anchorBubble != null,
-            enter = scaleIn(spring(dampingRatio = 0.7f)) + fadeIn(),
-            exit = scaleOut() + fadeOut()
-        ) {
-            val bubble = state.anchorBubble
-            if (bubble != null) {
-                val bubbleWidthPx = with(density) { 276.dp.toPx() }
-                val estHeightPx = with(density) { (76 + bubble.candidates.size * 64).dp.toPx() }
+        if (overlayState is ActiveOverlayState.CorridorBubble) {
+                // Single-Slot Corridor Bubble (NO IdleBottomHud rendered underneath)
+                val bubble = overlayState.bubble
+                val bubbleWidthPx = with(density) { 284.dp.toPx() }
+                val estHeightPx = with(density) { (64 + bubble.candidates.size * 56).coerceAtMost(190).dp.toPx() }
                 val rawX = bubble.screenPoint.x - bubbleWidthPx / 2f
-                val rawY = bubble.screenPoint.y - estHeightPx - with(density) { 20.dp.toPx() }
+                val rawY = bubble.screenPoint.y - estHeightPx - with(density) { 18.dp.toPx() }
                 val safeTopPx = with(density) { safeDrawingPadding.calculateTopPadding().toPx() }
                 val safeBottomPx = with(density) { safeDrawingPadding.calculateBottomPadding().toPx() }
                 val safeLeftPx = with(density) { safeDrawingPadding.calculateLeftPadding(layoutDirection).toPx() }
                 val safeRightPx = with(density) { safeDrawingPadding.calculateRightPadding(layoutDirection).toPx() }
                 val minTopPx = safeTopPx + with(density) { 74.dp.toPx() }
-                val bottomClearanceDp = if (
-                    state.selectedRouteUuid != null ||
-                    state.selectedPin != null ||
-                    state.selectedRepair != null ||
-                    fabExpanded
-                ) {
-                    240.dp
-                } else {
-                    150.dp
-                }
-                val maxTopPx = (boxHeightPx - safeBottomPx - estHeightPx - with(density) { bottomClearanceDp.toPx() })
+                val maxTopPx = (boxHeightPx - safeBottomPx - estHeightPx - with(density) { 24.dp.toPx() })
                     .coerceAtLeast(minTopPx)
                 val minX = safeLeftPx + with(density) { 12.dp.toPx() }
                 val maxX = (boxWidthPx - safeRightPx - bubbleWidthPx - with(density) { 12.dp.toPx() })
@@ -1097,19 +874,23 @@ fun MainMapScreen(
                 val clampedY = rawY.coerceIn(minTopPx, maxTopPx)
 
                 Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     tonalElevation = 6.dp,
                     shadowElevation = 10.dp,
                     modifier = Modifier
                         .offset { IntOffset(clampedX.roundToInt(), clampedY.roundToInt()) }
                         .width(284.dp)
+                        .heightIn(max = 190.dp)
+                        .graphicsLayer { alpha = hudVisibilityAlpha }
                         .testTag("corridor_anchor_bubble")
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1130,7 +911,7 @@ fun MainMapScreen(
                         bubble.candidates.forEach { cand ->
                             val r = cand.routeWithDetails.route
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainer,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1138,13 +919,13 @@ fun MainMapScreen(
                                     .testTag("bubble_cable_${r.uuid}")
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    ColorSwatchDot(r.colorHex, size = 16.dp)
-                                    Spacer(Modifier.width(10.dp))
+                                    ColorSwatchDot(r.colorHex, size = 14.dp)
+                                    Spacer(Modifier.width(8.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("${r.name} (${r.coreCount})", style = MaterialTheme.typography.labelLarge)
+                                        Text("${r.name} (${r.coreCount})", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(
                                             "@ ${GeoMath.formatCompactMeters(cand.snap.chainageMeters)}",
                                             style = TabularMonoSmall,
@@ -1163,6 +944,216 @@ fun MainMapScreen(
                             }
                         }
                     }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(
+                            WindowInsets.navigationBars
+                                .union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .graphicsLayer { alpha = hudVisibilityAlpha },
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    AnimatedContent(
+                        targetState = bottomSlotKey,
+                        transitionSpec = {
+                            (fadeIn(tween(200)) + slideInVertically(spring(dampingRatio = 0.8f)) { it / 3 })
+                                .togetherWith(fadeOut(tween(140)) + slideOutVertically { it / 3 })
+                        },
+                        label = "single_slot_bottom_hud"
+                    ) { _ ->
+                        when (overlayState) {
+                            ActiveOverlayState.Idle -> IdleBottomHud(
+                                state = state,
+                                fabExpanded = fabExpanded,
+                                onToggleFab = { fabExpanded = !fabExpanded },
+                                onSetFabExpanded = { expanded -> fabExpanded = expanded },
+                                onCenterGps = {
+                                    fabExpanded = false
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCenterGps()
+                                },
+                                onSnapToHomeServiceArea = {
+                                    fabExpanded = false
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSnapToHomeServiceArea()
+                                },
+                                onOpenManager = {
+                                    fabExpanded = false
+                                    onSetShowPlantManager(true)
+                                },
+                                onOpenSettings = {
+                                    fabExpanded = false
+                                    onSetShowMapSettings(true)
+                                }
+                            )
+                            is ActiveOverlayState.FiberInspection.Repair -> {
+                                val r = overlayState.repair
+                                RepairInspectionActionDock(
+                                    repair = r,
+                                    routeName = overlayState.routeName,
+                                    onClose = onDismissSelection,
+                                    onToggleVisibility = { onToggleRepairVisibility(r.uuid, r.isVisible) },
+                                    onShareQr = { onExportRepairQr(r) },
+                                    onOpenPhotos = { photoModalRepairUuid = r.uuid },
+                                    onDelete = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onRequestDeleteRepair(r)
+                                    }
+                                )
+                            }
+                            is ActiveOverlayState.FiberInspection.Pin -> {
+                                val pin = overlayState.pin
+                                PinInspectionActionDock(
+                                    pin = pin,
+                                    onClose = onDismissSelection,
+                                    onToggleVisibility = { onTogglePinVisibility(pin.uuid, pin.isVisible) },
+                                    onEdit = { onStartEditPin(pin) },
+                                    onOpenPhotos = { photoModalPinUuid = pin.uuid },
+                                    onDelete = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onRequestDeletePin(pin)
+                                    }
+                                )
+                            }
+                            is ActiveOverlayState.FiberInspection.Route -> {
+                                val details = overlayState.details
+                                RouteInspectionActionDock(
+                                    details = details,
+                                    onClose = onDismissSelection,
+                                    onToggleVisibility = { onToggleRouteVisibility(details.route.uuid, details.route.isVisible) },
+                                    onEdit = { onOpenEditRouteDetails(details) },
+                                    onDelete = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onRequestDeleteRoute(details.route)
+                                    },
+                                    onOpenHistory = { onOpenRepairHistory(details.route.uuid) },
+                                    onLaunchOtdr = { onSetShowOtdrSetup(true) },
+                                    onShareQr = { onExportRouteQr(details) }
+                                )
+                            }
+                            is ActiveOverlayState.DrawingHud.DrawRoute -> {
+                                val session = overlayState.session
+                                DrawingActionDock(
+                                    session = session,
+                                    onSwitchMode = onSwitchDrawingMode,
+                                    onTogglePause = onToggleGpsPause,
+                                    onDropCrosshair = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val roads = if (session.inputMode == DrawingInputMode.AUTO_ROAD) {
+                                            val pointA = session.vertices.lastOrNull() ?: state.cameraCenter
+                                            roadFeatureProvider.queryRoadsBetween(pointA, state.cameraCenter)
+                                        } else {
+                                            emptyList()
+                                        }
+                                        onDropDotCrosshair(roads)
+                                    },
+                                    onDropGps = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onDropDotGps()
+                                    },
+                                    onUndo = onUndoDot,
+                                    onRedo = onRedoDot,
+                                    onCancel = onCancelDrawing,
+                                    onSave = onSaveDrawing
+                                )
+                            }
+                            is ActiveOverlayState.DrawingHud.RoadMeasure -> {
+                                val session = overlayState.session
+                                RoadMeasureActionDock(
+                                    session = session,
+                                    onDropPinCrosshair = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val pointA = session.vertices.lastOrNull() ?: state.cameraCenter
+                                        val roads = roadFeatureProvider.queryRoadsBetween(pointA, state.cameraCenter)
+                                        onDropRoadMeasureCrosshair(roads)
+                                    },
+                                    onUseAsRoute = onConvertMeasuredToRoute,
+                                    onCycleSlack = onCycleMeasureSlack,
+                                    onCycleLoopReserve = onCycleMeasureLoopReserve,
+                                    onUndo = onUndoRoadMeasure,
+                                    onRedo = onRedoRoadMeasure,
+                                    onClear = onClearRoadMeasure,
+                                    onClose = onExitRoadMeasure
+                                )
+                            }
+                            is ActiveOverlayState.DrawingHud.EditRoute -> {
+                                val edit = overlayState.session
+                                EditRouteActionDock(
+                                    edit = edit,
+                                    onSwitchToolTab = onSwitchEditRouteToolTab,
+                                    onSetExtendDirection = onSetEditExtendDirection,
+                                    onSwitchMode = onSwitchEditRouteMode,
+                                    onTogglePause = onToggleEditGpsPause,
+                                    onDropCrosshair = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        val roads = if (edit.inputMode == DrawingInputMode.AUTO_ROAD) {
+                                            val anchor = if (edit.extendDirection == ExtendDirection.FROM_START) {
+                                                edit.vertices.firstOrNull()
+                                            } else {
+                                                edit.vertices.lastOrNull()
+                                            } ?: state.cameraCenter
+                                            roadFeatureProvider.queryRoadsBetween(anchor, state.cameraCenter)
+                                        } else {
+                                            emptyList()
+                                        }
+                                        onDropEditDotCrosshair(roads)
+                                    },
+                                    onDropGps = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onDropEditDotGps()
+                                    },
+                                    onUndo = onUndoEditDot,
+                                    onRedo = onRedoEditDot,
+                                    onSelectPrevDot = onSelectPrevEditVertex,
+                                    onSelectNextDot = onSelectNextEditVertex,
+                                    onMoveHere = onMoveEditVertexToCrosshair,
+                                    onDeleteDot = onDeleteEditVertex,
+                                    onFlipOrigin = onFlipEditOrigin,
+                                    onCancel = onCancelEditRoute,
+                                    onSave = onSaveEditRoute
+                                )
+                            }
+                            is ActiveOverlayState.DrawingHud.EditPin -> EditPinActionDock(
+                                pin = overlayState.session.pin,
+                                onMoveHere = onMoveEditPinToCrosshair,
+                                onEditDetails = { showEditPinMetadataDialog = true },
+                                onCancel = onCancelEditPin
+                            )
+                            is ActiveOverlayState.SnapRepairSheet -> {
+                                val snapSession = overlayState.session
+                                if (snapSession.corridorCandidates.isEmpty() && !snapSession.showRepairForm) {
+                                    RepairPickActionDock(
+                                        session = snapSession,
+                                        onChangeType = onSetRepairPickType,
+                                        onSnapCrosshair = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onSnapRepairCrosshair()
+                                        },
+                                        onSnapGps = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            onSnapRepairGps()
+                                        },
+                                        onCancel = onCancelRepairPick
+                                    )
+                                }
+                            }
+                            is ActiveOverlayState.OtdrDriveMode -> OtdrActionDock(
+                                otdr = overlayState.session,
+                                onCenterGps = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCenterGps()
+                                },
+                                onLogRepairAtFault = onLogRepairAtOtdrFault,
+                                onExit = onExitOtdr
+                            )
+                            is ActiveOverlayState.CorridorBubble -> Unit
+                        }
                 }
             }
         }
@@ -1331,22 +1322,22 @@ fun MainMapScreen(
         )
     }
 
-    val repairSession = state.repairPickSession
-    if (repairSession?.corridorCandidates?.isNotEmpty() == true) {
-        CorridorRepairPickDialog(
-            candidates = repairSession.corridorCandidates,
-            onSelect = onSelectCorridorCableForRepair,
-            onDismiss = onCancelRepairPick
-        )
-    }
-
-    if (repairSession?.showRepairForm == true) {
-        RepairLogSheet(
-            session = repairSession,
-            technicianName = state.settings.technicianName,
-            onDismiss = onCancelRepairPick,
-            onSave = onSaveRepairLog
-        )
+    if (overlayState is ActiveOverlayState.SnapRepairSheet) {
+        val repairSession = overlayState.session
+        if (repairSession.corridorCandidates.isNotEmpty()) {
+            CorridorRepairPickDialog(
+                candidates = repairSession.corridorCandidates,
+                onSelect = onSelectCorridorCableForRepair,
+                onDismiss = onCancelRepairPick
+            )
+        } else if (repairSession.showRepairForm) {
+            RepairLogSheet(
+                session = repairSession,
+                technicianName = state.settings.technicianName,
+                onDismiss = onCancelRepairPick,
+                onSave = onSaveRepairLog
+            )
+        }
     }
 
     if (state.deleteConfirmTarget != null) {
@@ -1447,191 +1438,6 @@ fun MainMapScreen(
     }
 }
 
-@Composable
-internal fun TopStatsBar(
-    state: MainUiState,
-    onStatClick: (TopStatModalKind) -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    val routesCount = state.routes.size
-    val totalLineMeters = remember(state.routes) {
-        state.routes.sumOf { details ->
-            GeoMath.physicalToOpticalMeters(
-                details.route.totalPhysicalMeters,
-                details.route.slackPercent
-            ) + details.totalLoopMeters
-        }
-    }
-    val repairsCount = state.repairs.size
-    val pinsCount = state.pins.size
-    val loopsCount = remember(state.pins) {
-        state.pins.count { it.assetType == com.example.data.db.AssetType.SLACK_COIL.name }
-    }
-    val gps = state.gpsTelemetry
-
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        tonalElevation = 4.dp,
-        shadowElevation = 6.dp,
-        modifier = modifier
-            .widthIn(max = 600.dp)
-            .testTag("top_stats_bar")
-    ) {
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            val linesLabel = if (totalLineMeters > 0.0) {
-                "$routesCount ${if (routesCount == 1) "Line" else "Lines"} · ${GeoMath.formatCompactMeters(totalLineMeters)}"
-            } else {
-                "$routesCount Lines"
-            }
-            TopStatChip(
-                icon = Icons.Default.Route,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                text = linesLabel,
-                testTag = "stat_fiber_lines",
-                onClick = { onStatClick(TopStatModalKind.LINES) }
-            )
-            TopStatChip(
-                icon = Icons.Default.Build,
-                containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                text = "$repairsCount ${if (repairsCount == 1) "Repair" else "Repairs"}",
-                testTag = "stat_repairs",
-                onClick = { onStatClick(TopStatModalKind.REPAIRS) }
-            )
-            TopStatChip(
-                icon = Icons.Default.Place,
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                text = "$pinsCount ${if (pinsCount == 1) "Pin" else "Pins"}",
-                testTag = "stat_pins",
-                onClick = { onStatClick(TopStatModalKind.PINS) }
-            )
-            TopStatChip(
-                icon = Icons.Default.Loop,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                contentColor = MaterialTheme.colorScheme.onSurface,
-                text = "$loopsCount ${if (loopsCount == 1) "Loop" else "Loops"}",
-                testTag = "stat_loops",
-                onClick = { onStatClick(TopStatModalKind.LOOPS) }
-            )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .clickable { onStatClick(TopStatModalKind.GPS) }
-                    .testTag("stat_gps")
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = if (gps.hasGpsFix) {
-                        MaterialTheme.colorScheme.tertiaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (gps.hasGpsFix) MaterialTheme.colorScheme.tertiary
-                                    else MaterialTheme.colorScheme.secondary
-                                )
-                        )
-                        Text(
-                            text = if (gps.hasGpsFix && gps.accuracyMeters > 0f) {
-                                "±${gps.accuracyMeters.roundToInt()}m"
-                            } else if (gps.hasGpsFix) {
-                                "GPS"
-                            } else {
-                                "No GPS"
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 10.5.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = if (gps.hasGpsFix) {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TopStatChip(
-    icon: ImageVector,
-    containerColor: Color,
-    contentColor: Color,
-    text: String,
-    testTag: String,
-    onClick: () -> Unit
-) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .testTag(testTag)
-    ) {
-        Surface(
-            shape = CircleShape,
-            color = containerColor,
-            contentColor = contentColor
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = text,
-                    tint = contentColor,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.5.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = contentColor,
-                    maxLines = 1
-                )
-            }
-        }
-    }
-}
 
 @Composable
 private fun SemanticFeedbackBanner(

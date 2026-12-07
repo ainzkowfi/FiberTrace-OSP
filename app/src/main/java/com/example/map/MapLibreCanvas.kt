@@ -235,7 +235,8 @@ fun MapLibreCanvas(
     onEditVertexDragEnd: (Boolean) -> Unit = {},
     onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
     onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> },
-    onCameraBoundsChanged: (ServiceAreaBounds) -> Unit = {}
+    onCameraBoundsChanged: (ServiceAreaBounds) -> Unit = {},
+    onCameraGestureActiveChanged: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -256,6 +257,7 @@ fun MapLibreCanvas(
     val latestOnCameraChanged by rememberUpdatedState(onCameraCenterChanged)
     val latestOnCameraMoving by rememberUpdatedState(onCameraMoving)
     val latestOnCameraBoundsChanged by rememberUpdatedState(onCameraBoundsChanged)
+    val latestOnCameraGestureActiveChanged by rememberUpdatedState(onCameraGestureActiveChanged)
     val latestRenderData by rememberUpdatedState(renderData)
     val latestPulseProgress by rememberUpdatedState(pulseProgress)
     val latestViewportBounds by rememberUpdatedState(viewportBounds)
@@ -778,6 +780,12 @@ fun MapLibreCanvas(
                     true
                 }
 
+                map.addOnCameraMoveStartedListener { reason ->
+                    if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                        latestOnCameraGestureActiveChanged(true)
+                    }
+                }
+
                 map.addOnCameraMoveListener {
                     val pos = map.cameraPosition
                     val target = pos.target ?: return@addOnCameraMoveListener
@@ -785,6 +793,7 @@ fun MapLibreCanvas(
                 }
 
                 map.addOnCameraIdleListener {
+                    latestOnCameraGestureActiveChanged(false)
                     val pos = map.cameraPosition
                     val target = pos.target ?: return@addOnCameraIdleListener
                     latestOnCameraChanged(LatLngPoint(target.latitude, target.longitude), pos.zoom)

@@ -34,9 +34,8 @@ import com.example.map.LocalPmTilesServer
 import com.example.map.MapStyleBuilder
 import com.example.ui.components.DrawingActionDock
 import com.example.ui.components.MapSettingsSheet
-import com.example.ui.components.TopDrawingInfoCard
+import com.example.ui.components.TopGlassMicroPill
 import com.example.ui.screens.IdleBottomHud
-import com.example.ui.screens.TopStatsBar
 import com.example.ui.theme.FiberTraceTheme
 import com.example.viewmodel.DrawingInputMode
 import com.example.viewmodel.DrawingSession
@@ -492,77 +491,41 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `tiny top stats bar displays routes length repairs pins loops and gps`() {
-        val route = FiberRouteEntity(
-            uuid = "r-top-1",
-            name = "Trunk 1",
-            coreCount = "24C",
-            colorHex = "#00E5FF",
-            slackPercent = 0.0,
-            totalPhysicalMeters = 1200.0,
-            updatedAt = 1L,
-            updatedBy = "Tech"
-        )
-        val loopPin = AssetPinEntity(
-            uuid = "p-loop",
-            routeUuid = "r-top-1",
-            assetType = AssetType.SLACK_COIL.name,
-            label = "LOOP-1",
-            chainageMeters = 200.0,
-            latitude = 8.5,
-            longitude = 125.9,
-            notes = "",
-            updatedAt = 1L,
-            updatedBy = "Tech",
-            loopMeters = 50.0
-        )
-        val napPin = loopPin.copy(
-            uuid = "p-nap",
-            assetType = AssetType.NAP.name,
-            label = "NAP-1",
-            loopMeters = 0.0
-        )
-        val repair = RepairLogEntity(
-            uuid = "rep-top-1",
-            routeUuid = "r-top-1",
-            repairType = RepairType.POINT_SPLICE.name,
-            startChainageMeters = 300.0,
-            endChainageMeters = null,
-            startLat = 8.5,
-            startLng = 125.9,
-            endLat = null,
-            endLng = null,
-            cause = "Tree",
-            hardwareUsed = "Dome Closure",
-            otdrLossDb = 0.12,
-            notes = "",
-            repairedAt = 1L,
-            repairedBy = "Tech",
-            updatedAt = 1L
-        )
+    fun `top glass micro pill displays gps accuracy and service area without hide button`() {
         val uiState = MainUiState(
-            routes = listOf(FiberRouteWithDetails(route, emptyList(), repairCount = 1, totalLoopMeters = 50.0)),
-            pins = listOf(loopPin, napPin),
-            repairs = listOf(repair),
+            settings = UserSettings(
+                serviceArea = com.example.data.db.ServiceAreaConfig(
+                    isConfigured = true,
+                    areaName = "Trento Service Area",
+                    centerLat = 8.05,
+                    centerLng = 126.06,
+                    zoomLevel = 14.0
+                )
+            ),
             gpsTelemetry = GpsTelemetry(hasGpsFix = true, accuracyMeters = 4.0f)
         )
+        var statusClicked = false
 
         composeRule.setContent {
             FiberTraceTheme(darkTheme = true) {
-                TopStatsBar(state = uiState)
+                TopGlassMicroPill(
+                    state = uiState,
+                    onStatusClick = { statusClicked = true }
+                )
             }
         }
 
-        composeRule.onNodeWithTag("top_stats_bar").assertIsDisplayed()
-        composeRule.onNodeWithText("1 Line · 1,250 m").assertIsDisplayed()
-        composeRule.onNodeWithText("1 Repair").assertIsDisplayed()
-        composeRule.onNodeWithText("2 Pins").assertIsDisplayed()
-        composeRule.onNodeWithText("1 Loop").assertIsDisplayed()
+        composeRule.onNodeWithTag("top_glass_micro_pill").assertIsDisplayed()
         composeRule.onNodeWithText("±4m").assertIsDisplayed()
+        composeRule.onNodeWithText("Trento Service Area").assertIsDisplayed()
+        composeRule.onNodeWithTag("zen_mode_toggle_button").assertDoesNotExist()
+
+        composeRule.onNodeWithTag("top_glass_micro_pill").performClick()
+        assertTrue(statusClicked)
     }
 
     @Test
-    fun `drawing mode separates trunk info to top and 3-tier actions to bottom`() {
+    fun `drawing mode renders compact low-profile bottom peek dock with integrated info and actions`() {
         var droppedCrosshair = false
         var saved = false
         val session = DrawingSession(
@@ -579,29 +542,24 @@ class ExampleRobolectricTest {
 
         composeRule.setContent {
             FiberTraceTheme(darkTheme = true) {
-                androidx.compose.foundation.layout.Column {
-                    TopDrawingInfoCard(session = session)
-                    DrawingActionDock(
-                        session = session,
-                        onSwitchMode = {},
-                        onTogglePause = {},
-                        onDropCrosshair = { droppedCrosshair = true },
-                        onDropGps = {},
-                        onUndo = {},
-                        onRedo = {},
-                        onCancel = {},
-                        onSave = { saved = true }
-                    )
-                }
+                DrawingActionDock(
+                    session = session,
+                    onSwitchMode = {},
+                    onTogglePause = {},
+                    onDropCrosshair = { droppedCrosshair = true },
+                    onDropGps = {},
+                    onUndo = {},
+                    onRedo = {},
+                    onCancel = {},
+                    onSave = { saved = true }
+                )
             }
         }
 
-        composeRule.onNodeWithTag("top_drawing_info_card").assertIsDisplayed()
-        composeRule.onNodeWithText("Trunk North (24C)").assertIsDisplayed()
-        composeRule.onNodeWithText("2 dots").assertIsDisplayed()
-        composeRule.onNodeWithText("PHYSICAL MAP").assertIsDisplayed()
-
         composeRule.onNodeWithTag("drawing_bottom_hud").assertIsDisplayed()
+        composeRule.onNodeWithText("Trunk North (24C)").assertIsDisplayed()
+        composeRule.onNodeWithText("2 dots", substring = true).assertIsDisplayed()
+
         composeRule.onNodeWithTag("drop_dot_crosshair_button").performClick()
         composeRule.onNodeWithTag("save_drawing_button").performClick()
         composeRule.onNodeWithTag("drawing_undo_button").assertIsDisplayed()

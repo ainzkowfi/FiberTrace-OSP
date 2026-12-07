@@ -263,6 +263,65 @@ data class VisualBurst(
     val tone: FeedbackTone
 )
 
+sealed interface ActiveOverlayState {
+    data object Idle : ActiveOverlayState
+    data class CorridorBubble(val bubble: AnchorBubbleState) : ActiveOverlayState
+    sealed interface FiberInspection : ActiveOverlayState {
+        data class Route(val details: FiberRouteWithDetails) : FiberInspection
+        data class Pin(val pin: AssetPinEntity) : FiberInspection
+        data class Repair(val repair: RepairLogEntity, val routeName: String) : FiberInspection
+    }
+    sealed interface DrawingHud : ActiveOverlayState {
+        data class DrawRoute(val session: DrawingSession) : DrawingHud
+        data class RoadMeasure(val session: RoadMeasureSession) : DrawingHud
+        data class EditRoute(val session: RouteEditSession) : DrawingHud
+        data class EditPin(val session: PinEditSession) : DrawingHud
+    }
+    data class OtdrDriveMode(val session: OtdrSession) : ActiveOverlayState
+    data class SnapRepairSheet(val session: RepairPickSession) : ActiveOverlayState
+}
+
+internal fun resolveActiveOverlayState(
+    mode: MapInteractionMode,
+    routes: List<FiberRouteWithDetails>,
+    selectedRouteUuid: String?,
+    selectedPin: AssetPinEntity?,
+    selectedRepair: RepairLogEntity?,
+    anchorBubble: AnchorBubbleState?,
+    drawingSession: DrawingSession?,
+    roadMeasureSession: RoadMeasureSession?,
+    routeEditSession: RouteEditSession?,
+    pinEditSession: PinEditSession?,
+    repairPickSession: RepairPickSession?,
+    otdrSession: OtdrSession?
+): ActiveOverlayState = when {
+    mode == MapInteractionMode.OTDR_LOCATE && otdrSession != null ->
+        ActiveOverlayState.OtdrDriveMode(otdrSession)
+    mode == MapInteractionMode.REPAIR_PICK && repairPickSession != null ->
+        ActiveOverlayState.SnapRepairSheet(repairPickSession)
+    mode == MapInteractionMode.DRAWING && drawingSession != null ->
+        ActiveOverlayState.DrawingHud.DrawRoute(drawingSession)
+    mode == MapInteractionMode.ROAD_MEASURE && roadMeasureSession != null ->
+        ActiveOverlayState.DrawingHud.RoadMeasure(roadMeasureSession)
+    mode == MapInteractionMode.EDIT_ROUTE && routeEditSession != null ->
+        ActiveOverlayState.DrawingHud.EditRoute(routeEditSession)
+    mode == MapInteractionMode.EDIT_PIN && pinEditSession != null ->
+        ActiveOverlayState.DrawingHud.EditPin(pinEditSession)
+    anchorBubble != null ->
+        ActiveOverlayState.CorridorBubble(anchorBubble)
+    selectedRepair != null -> {
+        val routeName = routes.find { it.route.uuid == selectedRepair.routeUuid }?.route?.name ?: "Fiber Route"
+        ActiveOverlayState.FiberInspection.Repair(selectedRepair, routeName)
+    }
+    selectedPin != null ->
+        ActiveOverlayState.FiberInspection.Pin(selectedPin)
+    selectedRouteUuid != null -> {
+        val route = routes.find { it.route.uuid == selectedRouteUuid }
+        if (route != null) ActiveOverlayState.FiberInspection.Route(route) else ActiveOverlayState.Idle
+    }
+    else -> ActiveOverlayState.Idle
+}
+
 private val DefaultPhilippinesViewportBounds: MapViewportBounds = PmTilesMetadata(
     minZoom = 4,
     maxZoom = 11,
@@ -321,7 +380,8 @@ data class MainUiState(
     val importPreview: ImportPreview? = null,
     val availableUpdate: AppUpdateInfo? = null,
     val statusFeedback: StatusFeedback? = null,
-    val visualBurst: VisualBurst? = null
+    val visualBurst: VisualBurst? = null,
+    val activeOverlayState: ActiveOverlayState = ActiveOverlayState.Idle
 )
 
 class FiberPlantViewModel(application: Application) : AndroidViewModel(application) {
@@ -462,7 +522,21 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             importPreview = t.importPreview,
             availableUpdate = t.availableUpdate,
             statusFeedback = t.statusFeedback,
-            visualBurst = t.visualBurst
+            visualBurst = t.visualBurst,
+            activeOverlayState = resolveActiveOverlayState(
+                mode = t.mode,
+                routes = routes,
+                selectedRouteUuid = t.selectedRouteUuid,
+                selectedPin = t.selectedPin,
+                selectedRepair = t.selectedRepair,
+                anchorBubble = t.anchorBubble,
+                drawingSession = t.drawingSession,
+                roadMeasureSession = t.roadMeasureSession,
+                routeEditSession = t.routeEditSession,
+                pinEditSession = t.pinEditSession,
+                repairPickSession = t.repairPickSession,
+                otdrSession = t.otdrSession
+            )
         )
     }.stateIn(
         scope = viewModelScope,
@@ -1131,6 +1205,10 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
             showRouteSetupDialog = true,
             editingRouteForDialog = null,
             pendingMeasureVerticesForNewRoute = null,
+            showPlantManagerSheet = false,
+            showMapSettingsSheet = false,
+            showOtdrSetupSheet = false,
+            repairHistoryRouteUuid = null,
             anchorBubble = null
         )
     }
@@ -1218,19 +1296,63 @@ class FiberPlantViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun setShowPlantManager(show: Boolean) {
-        transient.value = transient.value.copy(showPlantManagerSheet = show)
+        transient.value = if (show) {
+            transient.value.copy(
+                showPlantManagerSheet = true,
+                showMapSettingsSheet = false,
+                showOtdrSetupSheet = false,
+                showRouteSetupDialog = false,
+                repairHistoryRouteUuid = null,
+                anchorBubble = null
+            )
+        } else {
+            transient.value.copy(showPlantManagerSheet = false)
+        }
     }
 
     fun setShowMapSettings(show: Boolean) {
-        transient.value = transient.value.copy(showMapSettingsSheet = show)
+        transient.value = if (show) {
+            transient.value.copy(
+                showMapSettingsSheet = true,
+                showPlantManagerSheet = false,
+                showOtdrSetupSheet = false,
+                showRouteSetupDialog = false,
+                repairHistoryRouteUuid = null,
+                anchorBubble = null
+            )
+        } else {
+            transient.value.copy(showMapSettingsSheet = false)
+        }
     }
 
     fun setShowOtdrSetup(show: Boolean) {
-        transient.value = transient.value.copy(showOtdrSetupSheet = show)
+        transient.value = if (show) {
+            transient.value.copy(
+                showOtdrSetupSheet = true,
+                showPlantManagerSheet = false,
+                showMapSettingsSheet = false,
+                showRouteSetupDialog = false,
+                repairHistoryRouteUuid = null,
+                anchorBubble = null
+            )
+        } else {
+            transient.value.copy(showOtdrSetupSheet = false)
+        }
     }
 
     fun openRepairHistory(routeUuid: String?) {
-        transient.value = transient.value.copy(repairHistoryRouteUuid = routeUuid)
+        transient.value = if (routeUuid != null) {
+            transient.value.copy(
+                repairHistoryRouteUuid = routeUuid,
+                showPlantManagerSheet = false,
+                showMapSettingsSheet = false,
+                showOtdrSetupSheet = false,
+                showRouteSetupDialog = false,
+                anchorBubble = null
+            )
+        } else {
+            transient.value.copy(repairHistoryRouteUuid = null)
+        }
     }
 
     // --- Drawing Mode ---
