@@ -345,10 +345,12 @@ fun TopStatDetailModal(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
+                                                    val pinTypeEnum = typeEnum ?: AssetPinVisuals.fromName(pin.assetType)
+                                                    AssetPinShapeIcon(type = pinTypeEnum, size = 16.dp)
                                                     Text(
                                                         text = typeEnum?.shortCode ?: pin.assetType,
                                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                        color = MaterialTheme.colorScheme.tertiary
+                                                        color = AssetPinVisuals.composeColor(pinTypeEnum)
                                                     )
                                                     Text(
                                                         text = pin.label,

@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.InteractionSource
@@ -27,6 +28,10 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -78,6 +83,29 @@ fun Modifier.tactilePressScale(
         scaleY = scale
     }
 }
+
+fun Modifier.pointerHoverHand(): Modifier = this.pointerHoverIcon(PointerIcon.Hand)
+
+/**
+ * Allows rotating a physical mouse wheel vertically to smoothly scroll horizontal chip/stat rows
+ * when the row overflows horizontally.
+ */
+fun Modifier.mouseWheelHorizontalScroll(scrollState: ScrollState): Modifier =
+    this.pointerInput(scrollState) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.type == PointerEventType.Scroll) {
+                    val change = event.changes.firstOrNull()
+                    val delta = change?.scrollDelta?.y ?: 0f
+                    if (delta != 0f && scrollState.maxValue > 0) {
+                        scrollState.dispatchRawDelta(delta * 48f)
+                        change?.consume()
+                    }
+                }
+            }
+        }
+    }
 
 @Composable
 fun RollingOdometerText(

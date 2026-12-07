@@ -34,7 +34,8 @@ import com.example.map.LocalPmTilesServer
 import com.example.map.MapStyleBuilder
 import com.example.ui.components.DrawingActionDock
 import com.example.ui.components.MapSettingsSheet
-import com.example.ui.components.TopGlassMicroPill
+import com.example.ui.components.CompactTopStatsPill
+import com.example.ui.components.TopStatModalKind
 import com.example.ui.screens.IdleBottomHud
 import com.example.ui.theme.FiberTraceTheme
 import com.example.viewmodel.DrawingInputMode
@@ -491,37 +492,86 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `top glass micro pill displays gps accuracy and service area without hide button`() {
+    fun `compact top stats pill displays lines repairs pins and loops without gnss telemetry`() {
+        val route = FiberRouteEntity(
+            uuid = "r-top-1",
+            name = "Trunk 1",
+            coreCount = "24C",
+            colorHex = "#00E5FF",
+            slackPercent = 0.0,
+            totalPhysicalMeters = 1200.0,
+            updatedAt = 1L,
+            updatedBy = "Tech"
+        )
+        val loopPin = AssetPinEntity(
+            uuid = "p-loop",
+            routeUuid = "r-top-1",
+            assetType = AssetType.SLACK_COIL.name,
+            label = "LOOP-1",
+            chainageMeters = 200.0,
+            latitude = 8.5,
+            longitude = 125.9,
+            notes = "",
+            updatedAt = 1L,
+            updatedBy = "Tech",
+            loopMeters = 50.0
+        )
+        val napPin = loopPin.copy(
+            uuid = "p-nap",
+            assetType = AssetType.NAP.name,
+            label = "NAP-1",
+            loopMeters = 0.0
+        )
+        val repair = RepairLogEntity(
+            uuid = "rep-top-1",
+            routeUuid = "r-top-1",
+            repairType = RepairType.POINT_SPLICE.name,
+            startChainageMeters = 300.0,
+            endChainageMeters = null,
+            startLat = 8.5,
+            startLng = 125.9,
+            endLat = null,
+            endLng = null,
+            cause = "Tree",
+            hardwareUsed = "Dome Closure",
+            otdrLossDb = 0.12,
+            notes = "",
+            repairedAt = 1L,
+            repairedBy = "Tech",
+            updatedAt = 1L
+        )
         val uiState = MainUiState(
-            settings = UserSettings(
-                serviceArea = com.example.data.db.ServiceAreaConfig(
-                    isConfigured = true,
-                    areaName = "Trento Service Area",
-                    centerLat = 8.05,
-                    centerLng = 126.06,
-                    zoomLevel = 14.0
-                )
-            ),
+            routes = listOf(FiberRouteWithDetails(route, emptyList(), repairCount = 1, totalLoopMeters = 50.0)),
+            pins = listOf(loopPin, napPin),
+            repairs = listOf(repair),
             gpsTelemetry = GpsTelemetry(hasGpsFix = true, accuracyMeters = 4.0f)
         )
-        var statusClicked = false
+        var clickedKind: TopStatModalKind? = null
 
         composeRule.setContent {
             FiberTraceTheme(darkTheme = true) {
-                TopGlassMicroPill(
+                CompactTopStatsPill(
                     state = uiState,
-                    onStatusClick = { statusClicked = true }
+                    onStatClick = { clickedKind = it }
                 )
             }
         }
 
-        composeRule.onNodeWithTag("top_glass_micro_pill").assertIsDisplayed()
-        composeRule.onNodeWithText("±4m").assertIsDisplayed()
-        composeRule.onNodeWithText("Trento Service Area").assertIsDisplayed()
-        composeRule.onNodeWithTag("zen_mode_toggle_button").assertDoesNotExist()
+        composeRule.onNodeWithTag("top_stats_bar").assertIsDisplayed()
+        composeRule.onNodeWithText("1 · 1,250 m").assertIsDisplayed()
+        composeRule.onNodeWithText("1 Rep").assertIsDisplayed()
+        composeRule.onNodeWithText("2 Pins").assertIsDisplayed()
+        composeRule.onNodeWithText("1 Loop").assertIsDisplayed()
+        composeRule.onNodeWithTag("stat_gps").assertDoesNotExist()
 
-        composeRule.onNodeWithTag("top_glass_micro_pill").performClick()
-        assertTrue(statusClicked)
+        composeRule.onNodeWithTag("stat_fiber_lines").performClick()
+        assertEquals(TopStatModalKind.LINES, clickedKind)
+        composeRule.onNodeWithTag("stat_repairs").performClick()
+        assertEquals(TopStatModalKind.REPAIRS, clickedKind)
+        composeRule.onNodeWithTag("stat_pins").performClick()
+        assertEquals(TopStatModalKind.PINS, clickedKind)
+        composeRule.onNodeWithTag("stat_loops").performClick()
+        assertEquals(TopStatModalKind.LOOPS, clickedKind)
     }
 
     @Test

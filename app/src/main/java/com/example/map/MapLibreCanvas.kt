@@ -36,6 +36,7 @@ import com.example.geo.CorridorAnalysisResult
 import com.example.geo.GeoMath
 import com.example.geo.LatLngPoint
 import com.example.location.GpsTelemetry
+import com.example.ui.components.AssetPinVisuals
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -118,6 +119,7 @@ data class MapRenderData(
     val activeDraftVertices: List<LatLngPoint>,
     val activeDraftColorHex: String?,
     val isDrawingMode: Boolean,
+    val isCrosshairTargetMode: Boolean = false,
     val isEditRouteMode: Boolean,
     val editSelectedVertexIndex: Int?,
     val showEditMidpoints: Boolean = false,
@@ -278,7 +280,7 @@ fun MapLibreCanvas(
             crossSourceCollisions(false)
             setPrefetchZoomDelta(2)
         }
-        MapView(context, options).apply {
+        MouseAwareMapView(context, options).apply {
             onCreate(null)
             addOnDidFailLoadingMapListener { errorMsg ->
                 android.util.Log.e("FiberTraceMap", "MapLibre load error: $errorMsg")
@@ -577,32 +579,7 @@ fun MapLibreCanvas(
         factory = {
             mapView.isFocusable = true
             mapView.isFocusableInTouchMode = true
-            mapView.setOnGenericMotionListener { _, event ->
-                if (event.actionMasked == android.view.MotionEvent.ACTION_SCROLL &&
-                    (event.source and android.view.InputDevice.SOURCE_CLASS_POINTER) != 0
-                ) {
-                    val map = mapInstance ?: return@setOnGenericMotionListener false
-                    var vScroll = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)
-                    if (vScroll == 0f) {
-                        vScroll = event.getAxisValue(android.view.MotionEvent.AXIS_SCROLL)
-                    }
-                    if (vScroll != 0f) {
-                        val minZ = latestViewportBounds?.minZoom ?: 5.0
-                        val maxZ = latestViewportBounds?.maxZoom ?: 20.0
-                        val currentZoom = map.cameraPosition.zoom
-                        val delta = (vScroll * 0.75).coerceIn(-2.0, 2.0)
-                        val targetZoom = (currentZoom + delta).coerceIn(minZ, maxZ)
-                        val clampedDelta = targetZoom - currentZoom
-                        val focus = android.graphics.Point(
-                            kotlin.math.round(event.x).toInt(),
-                            kotlin.math.round(event.y).toInt()
-                        )
-                        map.moveCamera(CameraUpdateFactory.zoomBy(clampedDelta, focus))
-                        return@setOnGenericMotionListener true
-                    }
-                }
-                false
-            }
+
             val touchSlopPx = android.view.ViewConfiguration.get(context).scaledTouchSlop.toFloat()
             val hitRadiusPx = 30f * context.resources.displayMetrics.density
             var dragCandidateIdx = -1
@@ -612,14 +589,234 @@ fun MapLibreCanvas(
             var dragOffsetX = 0f
             var dragOffsetY = 0f
 
+            var isSecondaryMouseActive = false
+            var secondaryDownX = 0f
+            var secondaryDownY = 0f
+            var secondaryLastY = 0f
+            var secondaryMoved = false
+
+            var isMiddleMouseActive = false
+            var middleDownX = 0f
+            var middleDownY = 0f
+            var middleLastX = 0f
+            var middleLastY = 0f
+            var middleMoved = false
+
+            var isPrimaryMousePanning = false
+            var primaryMouseDownX = 0f
+            var primaryMouseDownY = 0f
+
+            mapView.onGenericMotionHandler = { event ->
+                if (MouseInputHelper.isMouseWheelScrollEvent(event)) {
+                    val map = mapInstance
+                    if (map != null) {
+                        val vScroll = event.getAxisValue(android.view.MotionEvent.AXIS_VSCROLL)
+                        val scrollFallback = event.getAxisValue(android.view.MotionEvent.AXIS_SCROLL)
+                        val minZ = latestViewportBounds?.minZoom ?: 5.0
+                        val maxZ = latestViewportBounds?.maxZoom ?: 20.0
+                        val clampedDelta = MouseInputHelper.resolveWheelZoomStep(
+                            vScroll = vScroll,
+                            scrollFallback = scrollFallback,
+                            currentZoom = map.cameraPosition.zoom,
+                            minZoom = minZ,
+                            maxZoom = maxZ
+                        )
+                        if (clampedDelta != null) {
+                            val focus = android.graphics.Point(
+                                kotlin.math.round(event.x).toInt(),
+                                kotlin.math.round(event.y).toInt()
+                            )
+                            map.moveCamera(CameraUpdateFactory.zoomBy(clampedDelta, focus))
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+
+            mapView.onResolvePointerIconType = { hoverX, hoverY ->
+                val map = mapInstance
+                val rd = latestRenderData
+                when {
+                    dragStarted || isSecondaryMouseActive || isMiddleMouseActive || isPrimaryMousePanning ->
+                        android.view.PointerIcon.TYPE_GRABBING
+                    rd.isEditRouteMode && rd.showEditMidpoints && map != null && hoverX >= 0f && hoverY >= 0f -> {
+                        val selIdx = rd.editSelectedVertexIndex
+                        val selPt = selIdx?.let { rd.activeDraftVertices.getOrNull(it) }
+                        val overSelected = selPt?.let {
+                            val loc = map.projection.toScreenLocation(LatLng(it.latitude, it.longitude))
+                            hypot(hoverX - loc.x, hoverY - loc.y) <= hitRadiusPx
+                        } == true
+                        if (overSelected) {
+                            android.view.PointerIcon.TYPE_GRAB
+                        } else {
+                            val overAnyDot = rd.activeDraftVertices.any { pt ->
+                                val loc = map.projection.toScreenLocation(LatLng(pt.latitude, pt.longitude))
+                                hypot(hoverX - loc.x, hoverY - loc.y) <= 28f * mapView.resources.displayMetrics.density
+                            }
+                            if (overAnyDot) android.view.PointerIcon.TYPE_HAND else android.view.PointerIcon.TYPE_ARROW
+                        }
+                    }
+                    rd.isDrawingMode || rd.isCrosshairTargetMode || (rd.isEditRouteMode && !rd.showEditMidpoints) ->
+                        android.view.PointerIcon.TYPE_CROSSHAIR
+                    else -> android.view.PointerIcon.TYPE_ARROW
+                }
+            }
+
             fun resetDragState(view: View) {
                 dragCandidateIdx = -1
                 dragStarted = false
                 view.parent?.requestDisallowInterceptTouchEvent(false)
             }
 
+            fun resetSecondaryAndMiddleState(view: View) {
+                isSecondaryMouseActive = false
+                secondaryMoved = false
+                isMiddleMouseActive = false
+                middleMoved = false
+                isPrimaryMousePanning = false
+                view.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+
             mapView.setOnTouchListener { view, event ->
                 val map = mapInstance ?: return@setOnTouchListener false
+                val isMouseEvent = MouseInputHelper.isMousePointerEvent(event)
+
+                // Handle non-primary mouse buttons as desktop touch alternatives:
+                // - Right-click tap: Zoom out -1.0 at cursor (replaces 2-finger tap)
+                // - Right-click drag: Smooth camera tilt/pitch (replaces 2-finger vertical drag)
+                // - Middle-click tap: Reset tilt to 0° (or zoom in +1.0 if flat)
+                // - Middle-click drag: Pan map cleanly
+                if (isMouseEvent && (isSecondaryMouseActive || isMiddleMouseActive || MouseInputHelper.isNonPrimaryMouseButtonPressed(event))) {
+                    when (event.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            view.parent?.requestDisallowInterceptTouchEvent(true)
+                            if ((event.buttonState and android.view.MotionEvent.BUTTON_SECONDARY) != 0) {
+                                isSecondaryMouseActive = true
+                                secondaryDownX = event.x
+                                secondaryDownY = event.y
+                                secondaryLastY = event.y
+                                secondaryMoved = false
+                                return@setOnTouchListener true
+                            }
+                            if ((event.buttonState and android.view.MotionEvent.BUTTON_TERTIARY) != 0) {
+                                isMiddleMouseActive = true
+                                middleDownX = event.x
+                                middleDownY = event.y
+                                middleLastX = event.x
+                                middleLastY = event.y
+                                middleMoved = false
+                                return@setOnTouchListener true
+                            }
+                        }
+                        android.view.MotionEvent.ACTION_MOVE -> {
+                            if (isSecondaryMouseActive) {
+                                if (!secondaryMoved && hypot(event.x - secondaryDownX, event.y - secondaryDownY) >= touchSlopPx) {
+                                    secondaryMoved = true
+                                }
+                                if (secondaryMoved) {
+                                    val dy = event.y - secondaryLastY
+                                    val nextTilt = MouseInputHelper.calculateNextTiltDegrees(
+                                        deltaY = dy,
+                                        currentTilt = map.cameraPosition.tilt
+                                    )
+                                    map.moveCamera(CameraUpdateFactory.tiltTo(nextTilt))
+                                }
+                                secondaryLastY = event.y
+                                return@setOnTouchListener true
+                            }
+                            if (isMiddleMouseActive) {
+                                if (!middleMoved && hypot(event.x - middleDownX, event.y - middleDownY) >= touchSlopPx) {
+                                    middleMoved = true
+                                }
+                                if (middleMoved && view.width > 0 && view.height > 0) {
+                                    val dx = event.x - middleLastX
+                                    val dy = event.y - middleLastY
+                                    val centerPt = PointF(view.width / 2f - dx, view.height / 2f - dy)
+                                    val nextLatLng = map.projection.fromScreenLocation(centerPt)
+                                    map.moveCamera(CameraUpdateFactory.newLatLng(nextLatLng))
+                                }
+                                middleLastX = event.x
+                                middleLastY = event.y
+                                return@setOnTouchListener true
+                            }
+                        }
+                        android.view.MotionEvent.ACTION_UP -> {
+                            val wasSec = isSecondaryMouseActive
+                            val secDragged = secondaryMoved
+                            val wasMid = isMiddleMouseActive
+                            val midDragged = middleMoved
+                            resetSecondaryAndMiddleState(view)
+                            val minZ = latestViewportBounds?.minZoom ?: 5.0
+                            val maxZ = latestViewportBounds?.maxZoom ?: 20.0
+                            val focus = android.graphics.Point(
+                                kotlin.math.round(event.x).toInt(),
+                                kotlin.math.round(event.y).toInt()
+                            )
+                            if (wasSec) {
+                                if (!secDragged) {
+                                    val delta = MouseInputHelper.resolveQuickZoomStep(
+                                        step = -1.0,
+                                        currentZoom = map.cameraPosition.zoom,
+                                        minZoom = minZ,
+                                        maxZoom = maxZ
+                                    )
+                                    if (delta != null) {
+                                        map.animateCamera(CameraUpdateFactory.zoomBy(delta, focus), 180)
+                                    }
+                                }
+                                return@setOnTouchListener true
+                            }
+                            if (wasMid) {
+                                if (!midDragged) {
+                                    if (map.cameraPosition.tilt > 1.0) {
+                                        map.animateCamera(CameraUpdateFactory.tiltTo(0.0), 200)
+                                    } else {
+                                        val delta = MouseInputHelper.resolveQuickZoomStep(
+                                            step = 1.0,
+                                            currentZoom = map.cameraPosition.zoom,
+                                            minZoom = minZ,
+                                            maxZoom = maxZ
+                                        )
+                                        if (delta != null) {
+                                            map.animateCamera(CameraUpdateFactory.zoomBy(delta, focus), 180)
+                                        }
+                                    }
+                                }
+                                return@setOnTouchListener true
+                            }
+                        }
+                        android.view.MotionEvent.ACTION_CANCEL -> {
+                            if (isSecondaryMouseActive || isMiddleMouseActive) {
+                                resetSecondaryAndMiddleState(view)
+                                return@setOnTouchListener true
+                            }
+                        }
+                    }
+                }
+
+                // Track left-button mouse pan state purely for grabbing cursor feedback while letting MapLibre pan natively
+                if (isMouseEvent) {
+                    when (event.actionMasked) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            primaryMouseDownX = event.x
+                            primaryMouseDownY = event.y
+                            isPrimaryMousePanning = false
+                        }
+                        android.view.MotionEvent.ACTION_MOVE -> {
+                            if (!isPrimaryMousePanning && hypot(event.x - primaryMouseDownX, event.y - primaryMouseDownY) >= touchSlopPx) {
+                                isPrimaryMousePanning = true
+                            }
+                        }
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                            isPrimaryMousePanning = false
+                        }
+                    }
+                }
+
                 val rd = latestRenderData
                 if (!rd.isEditRouteMode || !rd.showEditMidpoints) {
                     if (dragCandidateIdx >= 0) {
@@ -1125,7 +1322,7 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
             SymbolLayer(LayerIds.LYR_PIN_CIRCLES, LayerIds.SRC_PINS).apply {
                 setProperties(
                     iconImage(Expression.get("iconId")),
-                    iconSize(0.44f),
+                    iconSize(0.54f),
                     iconAllowOverlap(true),
                     iconIgnorePlacement(true),
                     iconOpacity(Expression.get("opacity"))
@@ -1392,17 +1589,17 @@ private object OverlayIconIds {
 private fun registerOverlaySymbolBitmaps(style: Style) {
     val muted = android.graphics.Color.parseColor("#9E9E9E")
     val entries = listOf(
-        OverlayIconIds.PIN_OLT to createAssetShapeBitmap(AssetType.OLT, android.graphics.Color.parseColor("#00E5FF")),
+        OverlayIconIds.PIN_OLT to createAssetShapeBitmap(AssetType.OLT, AssetPinVisuals.colorInt(AssetType.OLT)),
         OverlayIconIds.PIN_OLT_DIM to createAssetShapeBitmap(AssetType.OLT, muted),
-        OverlayIconIds.PIN_NAP to createAssetShapeBitmap(AssetType.NAP, android.graphics.Color.parseColor("#00E676")),
+        OverlayIconIds.PIN_NAP to createAssetShapeBitmap(AssetType.NAP, AssetPinVisuals.colorInt(AssetType.NAP)),
         OverlayIconIds.PIN_NAP_DIM to createAssetShapeBitmap(AssetType.NAP, muted),
-        OverlayIconIds.PIN_SC to createAssetShapeBitmap(AssetType.SPLICE_CLOSURE, android.graphics.Color.parseColor("#FFB300")),
+        OverlayIconIds.PIN_SC to createAssetShapeBitmap(AssetType.SPLICE_CLOSURE, AssetPinVisuals.colorInt(AssetType.SPLICE_CLOSURE)),
         OverlayIconIds.PIN_SC_DIM to createAssetShapeBitmap(AssetType.SPLICE_CLOSURE, muted),
-        OverlayIconIds.PIN_POLE to createAssetShapeBitmap(AssetType.POLE, android.graphics.Color.parseColor("#38BDF8")),
+        OverlayIconIds.PIN_POLE to createAssetShapeBitmap(AssetType.POLE, AssetPinVisuals.colorInt(AssetType.POLE)),
         OverlayIconIds.PIN_POLE_DIM to createAssetShapeBitmap(AssetType.POLE, muted),
-        OverlayIconIds.PIN_LOOP to createAssetShapeBitmap(AssetType.SLACK_COIL, android.graphics.Color.parseColor("#9D4EDD")),
+        OverlayIconIds.PIN_LOOP to createAssetShapeBitmap(AssetType.SLACK_COIL, AssetPinVisuals.colorInt(AssetType.SLACK_COIL)),
         OverlayIconIds.PIN_LOOP_DIM to createAssetShapeBitmap(AssetType.SLACK_COIL, muted),
-        OverlayIconIds.PIN_ROUTER to createAssetShapeBitmap(AssetType.ROUTER, android.graphics.Color.parseColor("#EC4899")),
+        OverlayIconIds.PIN_ROUTER to createAssetShapeBitmap(AssetType.ROUTER, AssetPinVisuals.colorInt(AssetType.ROUTER)),
         OverlayIconIds.PIN_ROUTER_DIM to createAssetShapeBitmap(AssetType.ROUTER, muted),
         OverlayIconIds.REPAIR_RED to createRepairNecklaceBitmap(android.graphics.Color.parseColor("#FF3D57")),
         OverlayIconIds.REPAIR_AMBER to createRepairNecklaceBitmap(android.graphics.Color.parseColor("#FFB300")),
@@ -1508,23 +1705,22 @@ private fun createAssetShapeBitmap(type: AssetType, fillColorInt: Int): Bitmap {
             canvas.drawPath(path, whiteStroke)
         }
         AssetType.OLT -> {
-            val r = 21f
+            val outerR = 23.5f
+            val innerR = 10.5f
             val path = Path()
-            for (i in 0 until 8) {
-                val angle = Math.toRadians((45 * i + 22.5))
+            for (i in 0 until 10) {
+                val r = if (i % 2 == 0) outerR else innerR
+                val angle = Math.toRadians((36.0 * i) - 90.0)
                 val x = cx + (r * cos(angle)).toFloat()
                 val y = cy + (r * sin(angle)).toFloat()
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             path.close()
-            canvas.drawPath(path, outerHairline)
+            val starStroke = Paint(whiteStroke).apply { strokeWidth = 4.5f }
+            val starHair = Paint(outerHairline).apply { strokeWidth = 6.5f }
+            canvas.drawPath(path, starHair)
             canvas.drawPath(path, fillPaint)
-            canvas.drawPath(path, whiteStroke)
-            val centerDot = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.FILL
-                color = android.graphics.Color.WHITE
-            }
-            canvas.drawCircle(cx, cy, 4.8f, centerDot)
+            canvas.drawPath(path, starStroke)
         }
     }
     return bitmap

@@ -5,12 +5,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import com.example.data.db.AssetPinEntity
@@ -24,6 +28,8 @@ import com.example.geo.CorridorCandidate
 import com.example.geo.LatLngPoint
 import com.example.geo.SnapProjection
 import com.example.location.GpsTelemetry
+import com.example.ui.components.AssetPinDialog
+import com.example.ui.components.AssetPinVisuals
 import com.example.ui.components.DrawingActionDock
 import com.example.ui.components.EditPinActionDock
 import com.example.ui.components.EditRouteActionDock
@@ -42,11 +48,13 @@ import com.example.viewmodel.DrawingSession
 import com.example.viewmodel.MapInteractionMode
 import com.example.viewmodel.OtdrOriginMode
 import com.example.viewmodel.OtdrSession
+import com.example.viewmodel.PendingPinPlacement
 import com.example.viewmodel.PinEditSession
 import com.example.viewmodel.RepairPickSession
 import com.example.viewmodel.RoadMeasureSession
 import com.example.viewmodel.RouteEditSession
 import com.example.viewmodel.resolveActiveOverlayState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -314,5 +322,77 @@ class OverlayHudArchitectureTest {
                 bounds.height <= 190.dp
             )
         }
+    }
+
+    @Test
+    fun `every AssetType has a unique color hex and distinct geometric shape`() {
+        val entries = AssetType.entries
+        val uniqueHexes = entries.map { AssetPinVisuals.colorHex(it) }.toSet()
+        val uniqueColorInts = entries.map { AssetPinVisuals.colorInt(it) }.toSet()
+        val uniqueShapes = entries.map { AssetPinVisuals.shapeName(it) }.toSet()
+
+        assertEquals(entries.size, uniqueHexes.size)
+        assertEquals(entries.size, uniqueColorInts.size)
+        assertEquals(entries.size, uniqueShapes.size)
+    }
+
+    @Test
+    fun `asset pin dialog displays distinct shape icons for all pin types and saves selection`() {
+        var savedType: AssetType? = null
+        var savedLoopMeters: Double? = null
+        val pending = PendingPinPlacement(
+            latitude = 8.052,
+            longitude = 126.060,
+            snappedRouteUuid = "route-1",
+            snappedRouteName = "Trunk Alpha",
+            chainageMeters = 250.0,
+            initialAssetType = AssetType.NAP
+        )
+
+        composeRule.setContent {
+            FiberTraceTheme(darkTheme = true) {
+                AssetPinDialog(
+                    pending = pending,
+                    onDismiss = {},
+                    onSave = { type, _, _, loopMeters, _ ->
+                        savedType = type
+                        savedLoopMeters = loopMeters
+                    }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("asset_pin_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("selected_asset_pin_shape").assert(
+            SemanticsMatcher.expectValue(
+                SemanticsProperties.ContentDescription,
+                listOf("${AssetType.NAP.label} (${AssetPinVisuals.shapeName(AssetType.NAP)})")
+            )
+        )
+
+        AssetType.entries.forEach { type ->
+            composeRule.onNodeWithTag("asset_type_${type.name}").assertIsDisplayed()
+            composeRule.onNodeWithTag("asset_shape_${type.name}", useUnmergedTree = true).assertIsDisplayed()
+        }
+
+        // Select ROUTER -> updates header icon to Router Hexagon
+        composeRule.onNodeWithTag("asset_type_${AssetType.ROUTER.name}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("selected_asset_pin_shape").assert(
+            SemanticsMatcher.expectValue(
+                SemanticsProperties.ContentDescription,
+                listOf("${AssetType.ROUTER.label} (${AssetPinVisuals.shapeName(AssetType.ROUTER)})")
+            )
+        )
+
+        // Select SLACK_COIL -> expands Loop Length input and saves selected type
+        composeRule.onNodeWithTag("asset_type_${AssetType.SLACK_COIL.name}").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("loop_meters_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("save_pin_button").performScrollTo().performClick()
+
+        assertEquals(AssetType.SLACK_COIL, savedType)
+        assertEquals(20.0, savedLoopMeters ?: -1.0, 0.01)
     }
 }

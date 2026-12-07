@@ -357,12 +357,14 @@ fun PlantManagerSheet(
                                             modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            val assetEnum = com.example.data.db.AssetType.entries.find { it.name == pin.assetType }
+                                            val assetEnum = AssetPinVisuals.fromName(pin.assetType)
+                                            AssetPinShapeIcon(type = assetEnum, size = 18.dp)
+                                            Spacer(Modifier.width(6.dp))
                                             Badge(
-                                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                                containerColor = AssetPinVisuals.composeColor(assetEnum).copy(alpha = 0.18f),
+                                                contentColor = MaterialTheme.colorScheme.onSurface
                                             ) {
-                                                Text(assetEnum?.shortCode ?: pin.assetType.take(4))
+                                                Text(assetEnum.shortCode)
                                             }
                                             Spacer(Modifier.width(10.dp))
                                             Column(modifier = Modifier.weight(1f)) {

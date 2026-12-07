@@ -160,6 +160,7 @@ import com.example.ui.components.OtdrSetupSheet
 import com.example.ui.components.PhotoAttachmentsDialog
 import com.example.ui.components.PinInspectionActionDock
 import com.example.ui.components.PlantManagerSheet
+import com.example.ui.components.pointerHoverHand
 import com.example.ui.components.QrExportDialog
 import com.example.ui.components.QrScannerDialog
 import com.example.ui.components.RepairHistoryModal
@@ -169,7 +170,7 @@ import com.example.ui.components.RepairPickActionDock
 import com.example.ui.components.RoadMeasureActionDock
 import com.example.ui.components.RouteInspectionActionDock
 import com.example.ui.components.RouteSetupDialog
-import com.example.ui.components.TopGlassMicroPill
+import com.example.ui.components.CompactTopStatsPill
 import com.example.ui.components.TopStatDetailModal
 import com.example.ui.components.TopStatModalKind
 import com.example.ui.theme.AlertCrimson
@@ -504,6 +505,10 @@ fun MainMapScreen(
     val editSelectedIdx = state.routeEditSession?.selectedVertexIndex
     val showEditMidpoints = isEditRouteMode && state.routeEditSession?.toolTab == EditRouteToolTab.ADJUST_DOTS
     val showExtendPulseHalo = isEditRouteMode && state.routeEditSession?.toolTab == EditRouteToolTab.EXTEND_LINE
+    val isCrosshairTargetMode = isDrawingMode ||
+        state.mode == MapInteractionMode.REPAIR_PICK ||
+        state.mode == MapInteractionMode.EDIT_PIN ||
+        (isEditRouteMode && showExtendPulseHalo)
     val extendFromStartOrigin = showExtendPulseHalo &&
         state.routeEditSession?.extendDirection == ExtendDirection.FROM_START
     val tetherRaw = state.repairPickSession?.tetherRawPoint
@@ -519,6 +524,7 @@ fun MainMapScreen(
         activeDraftVertices,
         activeDraftColor,
         isDrawingMode,
+        isCrosshairTargetMode,
         isEditRouteMode,
         editSelectedIdx,
         showEditMidpoints,
@@ -542,6 +548,7 @@ fun MainMapScreen(
             activeDraftVertices = activeDraftVertices,
             activeDraftColorHex = activeDraftColor,
             isDrawingMode = isDrawingMode,
+            isCrosshairTargetMode = isCrosshairTargetMode,
             isEditRouteMode = isEditRouteMode,
             editSelectedVertexIndex = editSelectedIdx,
             showEditMidpoints = showEditMidpoints,
@@ -644,23 +651,23 @@ fun MainMapScreen(
                 )
         )
 
-        // TOP-LEFT COMPACT OVERLAY: Liquid Glass Micro-Pill + Pinned OTDR Countdown Pill
+        // TOP COMPACT STATS PILLS + PINNED OTDR COUNTDOWN PILL
         Column(
             modifier = Modifier
-                .align(Alignment.TopStart)
+                .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .windowInsetsPadding(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
                 )
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.Start,
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            TopGlassMicroPill(
+            CompactTopStatsPill(
                 state = state,
-                onStatusClick = {
+                onStatClick = { kind ->
                     if (!isHudAutoHidden) {
-                        activeStatModal = TopStatModalKind.GPS
+                        activeStatModal = kind
                     }
                 },
                 modifier = Modifier.graphicsLayer { alpha = hudVisibilityAlpha }
@@ -915,6 +922,8 @@ fun MainMapScreen(
                                 color = MaterialTheme.colorScheme.surfaceContainer,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .pointerHoverHand()
                                     .clickable { onSelectRouteFromBubble(r.uuid) }
                                     .testTag("bubble_cable_${r.uuid}")
                             ) {
@@ -1796,6 +1805,7 @@ internal fun IdleBottomHud(
                 modifier = Modifier
                     .size(64.dp)
                     .clip(fabShape)
+                    .pointerHoverHand()
                     .hoverable(interactionSource = fabInteraction)
                     .pointerInput(fabExpanded) {
                         detectDragGestures(
@@ -1884,13 +1894,30 @@ private fun BottomBarIconItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val hoverScale by animateFloatAsState(
+        targetValue = if (isHovered) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
+        label = "bottom_bar_item_hover"
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = modifier
             .heightIn(min = 56.dp)
+            .graphicsLayer {
+                scaleX = hoverScale
+                scaleY = hoverScale
+            }
             .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick)
+            .pointerHoverHand()
+            .hoverable(interactionSource = interactionSource)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.foundation.LocalIndication.current,
+                onClick = onClick
+            )
             .padding(horizontal = 2.dp, vertical = 4.dp)
             .testTag(testTag)
     ) {
@@ -1901,7 +1928,7 @@ private fun BottomBarIconItem(
                 .fillMaxWidth(0.85f)
                 .height(28.dp)
                 .clip(CircleShape)
-                .background(indicatorColor)
+                .background(if (isHovered) indicatorColor.copy(alpha = 1f) else indicatorColor)
         ) {
             Icon(
                 imageVector = icon,
@@ -1966,6 +1993,7 @@ private fun FlatSpeedDialTile(
                 scaleY = scale
             }
             .clip(shape)
+            .pointerHoverHand()
             .hoverable(interactionSource = interactionSource)
             .clickable(
                 interactionSource = interactionSource,

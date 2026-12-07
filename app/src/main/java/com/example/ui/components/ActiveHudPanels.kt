@@ -148,6 +148,7 @@ private fun PeekHeaderNavButton(
         modifier = Modifier
             .size(38.dp)
             .clip(CircleShape)
+            .pointerHoverHand()
             .clickable(onClick = onClick)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
     ) {
@@ -181,6 +182,7 @@ private fun HeaderIconPillButton(
             .size(36.dp)
             .clip(CircleShape)
             .background(if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
+            .pointerHoverHand()
             .clickable(enabled = enabled, onClick = onClick)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
     ) {
@@ -239,6 +241,7 @@ private fun MiscActionButton(
             .heightIn(min = 42.dp)
             .clip(shape)
             .background(bgColor)
+            .pointerHoverHand()
             .clickable(enabled = enabled, onClick = onClick)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .padding(horizontal = 3.dp, vertical = 3.dp)
@@ -1078,10 +1081,12 @@ internal fun EditPinActionDock(
                 contentDescription = "Exit edit pin",
                 testTag = "top_edit_pin_back_button"
             )
+            val editPinType = pin?.let { AssetPinVisuals.fromName(it.assetType) } ?: AssetType.POLE
+            AssetPinShapeIcon(type = editPinType, size = 18.dp)
             StatusBadgeChip(
                 text = typeShort,
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                containerColor = AssetPinVisuals.composeColor(editPinType).copy(alpha = 0.18f),
+                contentColor = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = pin?.let { "${it.label} @ ${GeoMath.formatCompactMeters(it.chainageMeters)}" } ?: "Move Pin Location",
@@ -1486,10 +1491,12 @@ internal fun PinInspectionActionDock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val pinTypeEnum = typeEnum ?: AssetPinVisuals.fromName(pin.assetType)
+            AssetPinShapeIcon(type = pinTypeEnum, size = 18.dp)
             StatusBadgeChip(
                 text = typeLabel,
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                containerColor = AssetPinVisuals.composeColor(pinTypeEnum).copy(alpha = 0.18f),
+                contentColor = MaterialTheme.colorScheme.onSurface
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
