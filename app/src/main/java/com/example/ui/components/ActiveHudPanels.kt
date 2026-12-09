@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -668,8 +669,10 @@ internal fun EditRouteActionDock(
     onSelectPrevDot: () -> Unit,
     onSelectNextDot: () -> Unit,
     onMoveHere: () -> Unit,
+    onMoveToGps: () -> Unit = {},
     onDeleteDot: () -> Unit,
     onFlipOrigin: () -> Unit,
+    onEditDetails: () -> Unit = {},
     onCancel: () -> Unit,
     onSave: () -> Unit
 ) {
@@ -677,15 +680,24 @@ internal fun EditRouteActionDock(
     val hasDot = selectedIdx != null && selectedIdx in edit.vertices.indices
     val canDelete = hasDot && edit.vertices.size > 2
     val isFromStart = edit.extendDirection == ExtendDirection.FROM_START
-    val selectedLabel = if (hasDot && selectedIdx != null) {
+    val selectedDot = if (hasDot && selectedIdx != null) edit.vertices[selectedIdx] else null
+    val selectedOrigin = if (hasDot && selectedIdx != null) edit.vertexOriginals[selectedIdx] else null
+    val dotMoveDelta = if (selectedDot != null && selectedOrigin != null) {
+        GeoMath.haversineMeters(selectedOrigin, selectedDot)
+    } else 0.0
+    val selectedLabel = if (hasDot && selectedIdx != null && selectedDot != null) {
         val mark = if (selectedIdx == 0) {
             "0m Origin"
         } else {
             GeoMath.formatCompactMeters(edit.selectedChainageMeters ?: 0.0)
         }
-        "Dot #$selectedIdx • $mark"
+        val deltaTxt = if (dotMoveDelta > 0.5) " • Δ${GeoMath.formatCompactMeters(dotMoveDelta)}" else ""
+        "#$selectedIdx • $mark$deltaTxt"
     } else {
         "Tap dot or + (${edit.vertices.size} dots)"
+    }
+    val selectedCoordLabel = selectedDot?.let {
+        String.format(java.util.Locale.US, "%.5f, %.5f", it.latitude, it.longitude)
     }
 
     BottomActionDockContainer(
@@ -696,11 +708,11 @@ internal fun EditRouteActionDock(
             else -> null
         }
     ) {
-        // 1. Compact Header + History + Flip 0m
+        // 1. Compact Header + Details + History + Flip 0m
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             PeekHeaderNavButton(
                 onClick = onCancel,
@@ -724,6 +736,12 @@ internal fun EditRouteActionDock(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            HeaderIconPillButton(
+                icon = Icons.Default.Edit,
+                contentDescription = "Edit route details",
+                onClick = onEditDetails,
+                testTag = "edit_route_details_button"
+            )
             if (edit.toolTab == EditRouteToolTab.EXTEND_LINE) {
                 if (edit.inputMode != DrawingInputMode.GPS_DRIVE) {
                     HeaderIconPillButton(
@@ -768,7 +786,7 @@ internal fun EditRouteActionDock(
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp)
+                .height(34.dp)
                 .testTag("edit_tool_tab_row")
         ) {
             val tabItems = listOf(
@@ -795,7 +813,7 @@ internal fun EditRouteActionDock(
         }
 
         if (edit.toolTab == EditRouteToolTab.ADJUST_DOTS) {
-            // 3A. Compact Vertex Stepper
+            // 3A. Compact Vertex Stepper + Coords + Delete Dot
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -808,13 +826,13 @@ internal fun EditRouteActionDock(
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     IconButton(
                         onClick = onSelectPrevDot,
                         enabled = edit.vertices.isNotEmpty(),
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .testTag("edit_prev_dot_button")
                     ) {
                         Icon(
@@ -822,20 +840,32 @@ internal fun EditRouteActionDock(
                             contentDescription = "Previous dot"
                         )
                     }
-                    Text(
-                        text = selectedLabel,
-                        style = TabularMonoSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 11.sp),
-                        color = if (hasDot) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                    Column(
                         modifier = Modifier.weight(1f),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = selectedLabel,
+                            style = TabularMonoSmall.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp),
+                            color = if (hasDot) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (selectedCoordLabel != null) {
+                            Text(
+                                text = selectedCoordLabel,
+                                style = TabularMonoSmall.copy(fontSize = 9.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onSelectNextDot,
                         enabled = edit.vertices.isNotEmpty(),
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .testTag("edit_next_dot_button")
                     ) {
                         Icon(
@@ -843,16 +873,43 @@ internal fun EditRouteActionDock(
                             contentDescription = "Next dot"
                         )
                     }
+                    IconButton(
+                        onClick = onDeleteDot,
+                        enabled = canDelete,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .testTag("edit_delete_dot_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Delete selected dot",
+                            tint = if (canDelete) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            // 4A. Snap Selected Dot + Delete Dot + Save
+            // 4A. Cancel + Move to Aim + Move to GPS + Save Changes
             val snapInteraction = remember { MutableInteractionSource() }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = CircleShape,
+                    contentPadding = CompactButtonPadding,
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .height(42.dp)
+                        .testTag("cancel_edit_route_button")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(2.dp))
+                    Text("Cancel", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 Button(
                     onClick = onMoveHere,
                     enabled = hasDot,
@@ -860,34 +917,28 @@ internal fun EditRouteActionDock(
                     contentPadding = CompactButtonPadding,
                     interactionSource = snapInteraction,
                     modifier = Modifier
-                        .weight(1.3f)
-                        .height(44.dp)
+                        .weight(0.95f)
+                        .height(42.dp)
                         .tactilePressScale(snapInteraction)
                         .testTag("edit_move_dot_button")
                 ) {
-                    Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Snap Dot", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Icon(Icons.Default.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("To Aim", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                OutlinedButton(
-                    onClick = onDeleteDot,
-                    enabled = canDelete,
+                FilledTonalButton(
+                    onClick = onMoveToGps,
+                    enabled = hasDot,
                     shape = CircleShape,
                     contentPadding = CompactButtonPadding,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    border = BorderStroke(
-                        1.dp,
-                        if (canDelete) MaterialTheme.colorScheme.error.copy(alpha = 0.65f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                    ),
                     modifier = Modifier
-                        .weight(0.9f)
-                        .height(44.dp)
-                        .testTag("edit_delete_dot_button")
+                        .weight(0.95f)
+                        .height(42.dp)
+                        .testTag("edit_move_dot_gps_button")
                 ) {
-                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.GpsFixed, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(3.dp))
-                    Text("Del", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("To GPS", fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 FilledTonalButton(
                     onClick = onSave,
@@ -898,13 +949,13 @@ internal fun EditRouteActionDock(
                         contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                     ),
                     modifier = Modifier
-                        .weight(0.95f)
-                        .height(44.dp)
+                        .weight(1f)
+                        .height(42.dp)
                         .testTag("save_edit_route_button")
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(3.dp))
-                    Text("Save", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Save", fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         } else {
@@ -1064,23 +1115,36 @@ internal fun EditRouteActionDock(
 @Composable
 internal fun EditPinActionDock(
     pin: AssetPinEntity? = null,
+    originalPin: AssetPinEntity? = null,
     onMoveHere: () -> Unit,
+    onMoveToGps: () -> Unit = {},
     onEditDetails: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onSaveChanges: () -> Unit = {}
 ) {
     val typeShort = pin?.let { p -> AssetType.entries.find { it.name == p.assetType }?.shortCode ?: p.assetType } ?: "PIN"
-    BottomActionDockContainer(testTag = "edit_pin_bottom_hud") {
+    val moveDeltaMeters = if (pin != null && originalPin != null) {
+        GeoMath.haversineMeters(
+            originalPin.latitude,
+            originalPin.longitude,
+            pin.latitude,
+            pin.longitude
+        )
+    } else 0.0
+    val coordSubline = pin?.let {
+        val deltaPart = if (moveDeltaMeters > 0.5) " • Δ${GeoMath.formatCompactMeters(moveDeltaMeters)}" else ""
+        "@ ${GeoMath.formatCompactMeters(it.chainageMeters)} • ${String.format(java.util.Locale.US, "%.5f, %.5f", it.latitude, it.longitude)}$deltaPart"
+    } ?: "Move Pin Location"
+
+    BottomActionDockContainer(
+        testTag = "edit_pin_bottom_hud",
+        accentColor = MaterialTheme.colorScheme.primary
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            PeekHeaderNavButton(
-                onClick = onCancel,
-                isBack = true,
-                contentDescription = "Exit edit pin",
-                testTag = "top_edit_pin_back_button"
-            )
             val editPinType = pin?.let { AssetPinVisuals.fromName(it.assetType) } ?: AssetType.POLE
             AssetPinShapeIcon(type = editPinType, size = 18.dp)
             StatusBadgeChip(
@@ -1088,22 +1152,64 @@ internal fun EditPinActionDock(
                 containerColor = AssetPinVisuals.composeColor(editPinType).copy(alpha = 0.18f),
                 contentColor = MaterialTheme.colorScheme.onSurface
             )
-            Text(
-                text = pin?.let { "${it.label} @ ${GeoMath.formatCompactMeters(it.chainageMeters)}" } ?: "Move Pin Location",
-                style = MaterialTheme.typography.labelLarge,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = pin?.label ?: "Edit Pin",
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = coordSubline,
+                    style = TabularMonoSmall.copy(fontSize = 10.sp),
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             FilledTonalButton(
                 onClick = onEditDetails,
                 shape = CircleShape,
                 contentPadding = CompactButtonPadding,
-                modifier = Modifier.height(38.dp)
+                modifier = Modifier
+                    .height(34.dp)
+                    .testTag("edit_pin_details_button")
             ) {
-                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(3.dp))
+                Text("Details", fontSize = 11.sp, maxLines = 1)
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            FilledTonalButton(
+                onClick = onMoveHere,
+                shape = CircleShape,
+                contentPadding = CompactButtonPadding,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .testTag("edit_pin_move_crosshair_button")
+            ) {
+                Icon(Icons.Default.CenterFocusStrong, contentDescription = null, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(4.dp))
-                Text("Edit Info", fontSize = 11.5.sp, maxLines = 1)
+                Text("Move to Aim", fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            FilledTonalButton(
+                onClick = onMoveToGps,
+                shape = CircleShape,
+                contentPadding = CompactButtonPadding,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .testTag("edit_pin_use_gps_button")
+            ) {
+                Icon(Icons.Default.GpsFixed, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Move to GPS", fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
 
@@ -1115,19 +1221,27 @@ internal fun EditPinActionDock(
                 onClick = onCancel,
                 shape = CircleShape,
                 contentPadding = CompactButtonPadding,
-                modifier = Modifier.weight(1f).height(48.dp)
+                modifier = Modifier
+                    .weight(0.9f)
+                    .height(44.dp)
+                    .testTag("cancel_edit_pin_button")
             ) {
-                Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Cancel", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Button(
-                onClick = onMoveHere,
+                onClick = onSaveChanges,
                 shape = CircleShape,
                 contentPadding = CompactButtonPadding,
-                modifier = Modifier.weight(1.4f).height(48.dp)
+                modifier = Modifier
+                    .weight(1.35f)
+                    .height(44.dp)
+                    .testTag("save_edit_pin_button")
             ) {
-                Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Move Here", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Save Changes", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1425,6 +1539,7 @@ internal fun RouteInspectionActionDock(
                 modifier = Modifier
                     .weight(0.95f)
                     .height(48.dp)
+                    .testTag("route_enter_edit_mode_button")
             ) {
                 Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(3.dp))
@@ -1531,7 +1646,10 @@ internal fun PinInspectionActionDock(
                 onClick = onEdit,
                 shape = CircleShape,
                 contentPadding = CompactButtonPadding,
-                modifier = Modifier.weight(1.25f).height(48.dp)
+                modifier = Modifier
+                    .weight(1.25f)
+                    .height(48.dp)
+                    .testTag("pin_enter_edit_mode_button")
             ) {
                 Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(4.dp))

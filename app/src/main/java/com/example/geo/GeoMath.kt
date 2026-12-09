@@ -618,6 +618,98 @@ object GeoMath {
         }
         return true
     }
+
+    data class ClampedGpsTarget(
+        val target: LatLngPoint,
+        val wasClampedByServiceArea: Boolean
+    )
+
+    /**
+     * Clamps a GPS coordinate strictly within active Service Area bounds.
+     * Returns whether clamping occurred so live GPS follow can surface a non-intrusive hint.
+     */
+    fun clampPointToServiceArea(
+        point: LatLngPoint,
+        serviceArea: ServiceAreaConfig?
+    ): ClampedGpsTarget {
+        if (serviceArea == null || !serviceArea.isConfigured || !serviceArea.bounds.isValid) {
+            return ClampedGpsTarget(point, wasClampedByServiceArea = false)
+        }
+        val b = serviceArea.bounds
+        val clampedLat = point.latitude.coerceIn(b.south, b.north)
+        val clampedLng = point.longitude.coerceIn(b.west, b.east)
+        val clamped = clampedLat != point.latitude || clampedLng != point.longitude
+        return ClampedGpsTarget(
+            target = LatLngPoint(clampedLat, clampedLng),
+            wasClampedByServiceArea = clamped
+        )
+    }
+
+    /**
+     * Resolves active MapLibre camera target bounds, restricting panning & GPS target moves to
+     * Home Service Area bounds when configured (intersected safely with tile viewport bounds).
+     */
+    fun resolveEffectiveCameraBounds(
+        viewportSouth: Double,
+        viewportWest: Double,
+        viewportNorth: Double,
+        viewportEast: Double,
+        serviceArea: ServiceAreaConfig?
+    ): ServiceAreaBounds {
+        val vpBounds = ServiceAreaBounds(
+            north = viewportNorth,
+            south = viewportSouth,
+            east = viewportEast,
+            west = viewportWest
+        )
+        if (serviceArea == null || !serviceArea.isConfigured || !serviceArea.bounds.isValid) {
+            return vpBounds
+        }
+        val sa = serviceArea.bounds
+        val iSouth = maxOf(vpBounds.south, sa.south)
+        val iNorth = minOf(vpBounds.north, sa.north)
+        val iWest = maxOf(vpBounds.west, sa.west)
+        val iEast = minOf(vpBounds.east, sa.east)
+        val intersected = ServiceAreaBounds(
+            north = iNorth,
+            south = iSouth,
+            east = iEast,
+            west = iWest
+        )
+        return if (intersected.isValid) intersected else sa
+    }
+
+    data class RepairSpanOverlayGeometry(
+        val polyline: List<LatLngPoint>,
+        val startCapPoint: LatLngPoint,
+        val startCapBearingDeg: Double,
+        val endCapPoint: LatLngPoint,
+        val endCapBearingDeg: Double
+    )
+
+    /**
+     * Extracts a replaced-span sub-polyline strictly bounded between [startChainageMeters] and
+     * [endChainageMeters], along with perpendicular end-cap anchor coordinates and bearings.
+     */
+    fun computeBoundedRepairSpan(
+        routePoints: List<LatLngPoint>,
+        startChainageMeters: Double,
+        endChainageMeters: Double
+    ): RepairSpanOverlayGeometry? {
+        if (routePoints.size < 2) return null
+        val total = polylineLengthMeters(routePoints)
+        val minC = minOf(startChainageMeters, endChainageMeters).coerceIn(0.0, total)
+        val maxC = maxOf(startChainageMeters, endChainageMeters).coerceIn(0.0, total)
+        val pts = extractSubPolyline(routePoints, minC, maxC)
+        if (pts.size < 2) return null
+        return RepairSpanOverlayGeometry(
+            polyline = pts,
+            startCapPoint = pts.first(),
+            startCapBearingDeg = bearingAtDistanceDegrees(routePoints, minC),
+            endCapPoint = pts.last(),
+            endCapBearingDeg = bearingAtDistanceDegrees(routePoints, maxC)
+        )
+    }
 }
 
 object SmartGpsDriveFilter {

@@ -16,6 +16,12 @@ data class AppUpdateInfo(
     val tagName: String
 )
 
+sealed interface UpdateCheckResult {
+    data class UpdateAvailable(val info: AppUpdateInfo) : UpdateCheckResult
+    data object UpToDate : UpdateCheckResult
+    data object NetworkUnavailable : UpdateCheckResult
+}
+
 @JsonClass(generateAdapter = true)
 internal data class GitHubLatestReleasePayload(
     @Json(name = "tag_name") val tagName: String? = null,
@@ -37,11 +43,18 @@ object UpdateChecker {
 
     suspend fun checkForUpdate(
         currentVersionName: String = BuildConfig.VERSION_NAME
-    ): AppUpdateInfo? = withContext(Dispatchers.IO) {
+    ): AppUpdateInfo? = when (val result = checkForUpdateDetailed(currentVersionName)) {
+        is UpdateCheckResult.UpdateAvailable -> result.info
+        UpdateCheckResult.UpToDate, UpdateCheckResult.NetworkUnavailable -> null
+    }
+
+    suspend fun checkForUpdateDetailed(
+        currentVersionName: String = BuildConfig.VERSION_NAME
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
         try {
             connection = (URL(LATEST_RELEASE_API_URL).openConnection() as? HttpURLConnection)
-                ?: return@withContext null
+                ?: return@withContext UpdateCheckResult.NetworkUnavailable
             connection.requestMethod = "GET"
             connection.connectTimeout = TIMEOUT_MS
             connection.readTimeout = TIMEOUT_MS
@@ -50,14 +63,19 @@ object UpdateChecker {
             connection.setRequestProperty("User-Agent", "FiberTrace-OSP/$currentVersionName")
 
             if (connection.responseCode !in 200..299) {
-                return@withContext null
+                return@withContext UpdateCheckResult.NetworkUnavailable
             }
 
             val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            parseLatestReleaseJson(body, currentVersionName)
+            val info = parseLatestReleaseJson(body, currentVersionName)
+            if (info != null) {
+                UpdateCheckResult.UpdateAvailable(info)
+            } else {
+                UpdateCheckResult.UpToDate
+            }
         } catch (_: Throwable) {
-            // Silent fail when offline in the field or unreachable
-            null
+            // Silent fallback when offline in the field or unreachable
+            UpdateCheckResult.NetworkUnavailable
         } finally {
             try {
                 connection?.disconnect()

@@ -70,8 +70,8 @@ class ExampleRobolectricTest {
         val appName = context.getString(R.string.app_name)
         assertEquals("FiberTrace-OSP", appName)
         assertEquals("com.ainzkowfi.fibertrace", BuildConfig.APPLICATION_ID)
-        assertEquals("1.3.0", BuildConfig.VERSION_NAME)
-        assertEquals(4, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.0", BuildConfig.VERSION_NAME)
+        assertEquals(5, BuildConfig.VERSION_CODE)
     }
 
     @Test
@@ -446,6 +446,39 @@ class ExampleRobolectricTest {
         assertTrue(wispClicked)
         assertTrue(geoJsonClicked)
         assertTrue(importClicked)
+
+        // Check for Updates button & version readout
+        var checkUpdatesClicks = 0
+        composeRule.onNodeWithText("FiberTrace-OSP v1.4.0", substring = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("check_updates_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `settings sheet Check for Updates button invokes callback and displays status message`() {
+        var checkUpdatesClicks = 0
+        composeRule.setContent {
+            FiberTraceTheme(darkTheme = true) {
+                MapSettingsSheet(
+                    settings = UserSettings(),
+                    isCheckingForUpdates = false,
+                    updateCheckStatusMessage = "You are on the latest release (v1.4.0).",
+                    onCheckForUpdatesClick = { checkUpdatesClicks++ },
+                    onDismiss = {},
+                    onPickPmtilesClick = {},
+                    onSelectMap = {},
+                    onDeleteMap = {},
+                    onStyleModeChange = {},
+                    onLabelDensityChange = {},
+                    onSoundEffectsChange = {},
+                    onSaveTechnicianName = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("check_updates_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("update_check_status_text").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("You are on the latest release (v1.4.0).").assertIsDisplayed()
+        assertEquals(1, checkUpdatesClicks)
     }
 
     @Test

@@ -52,12 +52,14 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -104,6 +106,9 @@ import com.example.update.AppUpdateInfo
 fun MapSettingsSheet(
     settings: UserSettings,
     availableUpdate: AppUpdateInfo? = null,
+    isCheckingForUpdates: Boolean = false,
+    updateCheckStatusMessage: String? = null,
+    onCheckForUpdatesClick: () -> Unit = {},
     onDismiss: () -> Unit,
     onPickPmtilesClick: () -> Unit,
     onInstallPhilippinesPmtilesClick: () -> Unit = {},
@@ -873,6 +878,39 @@ fun MapSettingsSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+
+                    FilledTonalButton(
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onCheckForUpdatesClick()
+                        },
+                        enabled = !isCheckingForUpdates,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("check_updates_button")
+                    ) {
+                        if (isCheckingForUpdates) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isCheckingForUpdates) "Checking for Updates..." else "Check for Updates")
+                    }
+
+                    if (!updateCheckStatusMessage.isNullOrBlank()) {
+                        Text(
+                            text = updateCheckStatusMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("update_check_status_text")
+                        )
                     }
 
                     if (availableUpdate != null) {

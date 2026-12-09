@@ -32,9 +32,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -167,6 +169,7 @@ fun RepairLogSheet(
     session: RepairPickSession,
     technicianName: String,
     onDismiss: () -> Unit,
+    onUseGps: () -> Unit = {},
     onSave: (cause: String, hardware: String, otdrLossDb: Double, notes: String, photoPaths: List<String>) -> Unit
 ) {
     val causes = listOf("Truck/Vehicle Snag", "Tree/Branch", "Typhoon/Wind", "Rodent", "Road Work", "Other")
@@ -235,23 +238,58 @@ fun RepairLogSheet(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        ColorSwatchDot(pA.routeWithDetails.route.colorHex, size = 14.dp)
-                        Spacer(Modifier.width(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ColorSwatchDot(pA.routeWithDetails.route.colorHex, size = 14.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "${pA.routeWithDetails.route.name} (${pA.routeWithDetails.route.coreCount})",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        val chainText = if (pB != null) {
+                            "Replaced Span: ${GeoMath.formatCompactMeters(minOf(pA.chainageMeters, pB.chainageMeters))} -> ${GeoMath.formatCompactMeters(maxOf(pA.chainageMeters, pB.chainageMeters))}"
+                        } else {
+                            "Snapped Chainage: ${GeoMath.formatCompactMeters(pA.chainageMeters)}"
+                        }
                         Text(
-                            "${pA.routeWithDetails.route.name} (${pA.routeWithDetails.route.coreCount})",
-                            style = MaterialTheme.typography.titleSmall
+                            text = chainText,
+                            style = TabularMonoMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("repair_snapped_chainage_text")
+                        )
+                        Text(
+                            text = String.format(
+                                java.util.Locale.US,
+                                "%.5f, %.5f • Tech: %s",
+                                pA.snappedPoint.latitude,
+                                pA.snappedPoint.longitude,
+                                technicianName
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(Modifier.height(4.dp))
-                    val chainText = if (pB != null) {
-                        "Replaced Span: ${GeoMath.formatCompactMeters(minOf(pA.chainageMeters, pB.chainageMeters))} -> ${GeoMath.formatCompactMeters(maxOf(pA.chainageMeters, pB.chainageMeters))}"
-                    } else {
-                        "Snapped Chainage: ${GeoMath.formatCompactMeters(pA.chainageMeters)}"
+                    FilledTonalButton(
+                        onClick = onUseGps,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("repair_form_use_gps_button")
+                    ) {
+                        Icon(Icons.Default.GpsFixed, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Use My GPS", fontSize = 12.sp, maxLines = 1)
                     }
-                    Text(chainText, style = TabularMonoMedium, color = MaterialTheme.colorScheme.primary)
-                    Text("Tech: $technicianName", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
 

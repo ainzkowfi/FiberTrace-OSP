@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.EditLocationAlt
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material3.AlertDialog
@@ -94,6 +95,7 @@ import com.example.viewmodel.PendingPinPlacement
 @Composable
 fun RouteSetupDialog(
     editingRoute: FiberRouteWithDetails? = null,
+    isAlreadyEditingDots: Boolean = false,
     onDismiss: () -> Unit,
     onStartDrawing: (
         name: String,
@@ -379,26 +381,28 @@ fun RouteSetupDialog(
                     val compactBtnPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
 
                     if (existing != null) {
-                        FilledTonalButton(
-                            onClick = {
-                                onSaveAndEditDots(
-                                    existing.uuid,
-                                    routeName,
-                                    resolvedCore,
-                                    selectedColorHex,
-                                    resolvedLoop
-                                )
-                            },
-                            shape = CircleShape,
-                            contentPadding = compactBtnPadding,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("edit_route_dots_from_form_button")
-                        ) {
-                            Icon(Icons.Default.EditLocationAlt, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Edit Dots on Map", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!isAlreadyEditingDots) {
+                            FilledTonalButton(
+                                onClick = {
+                                    onSaveAndEditDots(
+                                        existing.uuid,
+                                        routeName,
+                                        resolvedCore,
+                                        selectedColorHex,
+                                        resolvedLoop
+                                    )
+                                },
+                                shape = CircleShape,
+                                contentPadding = compactBtnPadding,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("edit_route_dots_from_form_button")
+                            ) {
+                                Icon(Icons.Default.EditLocationAlt, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Edit Dots on Map", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -477,13 +481,14 @@ fun RouteSetupDialog(
 fun AssetPinDialog(
     pending: PendingPinPlacement,
     onDismiss: () -> Unit,
+    onUseGps: () -> Unit = {},
     onSave: (AssetType, String, String, Double, List<String>) -> Unit
 ) {
-    var selectedType by remember(pending) { mutableStateOf(pending.initialAssetType) }
-    var label by remember(pending) { mutableStateOf("") }
-    var notes by remember(pending) { mutableStateOf("") }
-    var loopMetersText by remember(pending) { mutableStateOf("20") }
-    var photoIds by remember(pending) { mutableStateOf<List<String>>(emptyList()) }
+    var selectedType by remember(pending.placementId) { mutableStateOf(pending.initialAssetType) }
+    var label by remember(pending.placementId) { mutableStateOf("") }
+    var notes by remember(pending.placementId) { mutableStateOf("") }
+    var loopMetersText by remember(pending.placementId) { mutableStateOf("20") }
+    var photoIds by remember(pending.placementId) { mutableStateOf<List<String>>(emptyList()) }
     val loopPresets = listOf("10", "15", "20", "30", "50", "100")
 
     Dialog(
@@ -558,6 +563,55 @@ fun AssetPinDialog(
                                 .testTag("close_asset_pin_button")
                         ) {
                             Icon(Icons.Default.Close, contentDescription = "Close pin dialog")
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = String.format(
+                                        java.util.Locale.US,
+                                        "%.5f, %.5f",
+                                        pending.latitude,
+                                        pending.longitude
+                                    ),
+                                    style = TabularMonoSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("pin_coordinates_text")
+                                )
+                                Text(
+                                    text = if (pending.snappedRouteName != null) {
+                                        "Snapped @ ${GeoMath.formatCompactMeters(pending.chainageMeters)}"
+                                    } else {
+                                        "No route within 50m"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = onUseGps,
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("pin_use_gps_button")
+                            ) {
+                                Icon(Icons.Default.GpsFixed, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Use My GPS", fontSize = 12.sp, maxLines = 1)
+                            }
                         }
                     }
 

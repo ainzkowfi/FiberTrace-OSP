@@ -84,6 +84,7 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Loop
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Straighten
@@ -95,6 +96,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -210,6 +212,9 @@ fun MainMapScreen(
     onCameraCenterChanged: (LatLngPoint, Double) -> Unit,
     onCameraMoving: (LatLngPoint, Double) -> Unit = { _, _ -> },
     onCameraBoundsChanged: (ServiceAreaBounds) -> Unit = {},
+    onUserCameraGestureStarted: () -> Unit = {},
+    onZoomIn: () -> Unit = {},
+    onZoomOut: () -> Unit = {},
     onSnapToHomeServiceArea: () -> Unit = {},
     onUseCurrentViewServiceArea: (String) -> Unit = {},
     onAutoFitRoutesServiceArea: (String) -> Unit = {},
@@ -269,15 +274,20 @@ fun MainMapScreen(
     onSelectPrevEditVertex: () -> Unit = {},
     onSelectNextEditVertex: () -> Unit = {},
     onMoveEditVertexToCrosshair: () -> Unit,
+    onMoveEditVertexToGps: () -> Unit = {},
     onDeleteEditVertex: () -> Unit,
     onFlipEditOrigin: () -> Unit,
     onSaveEditRoute: () -> Unit,
     onCancelEditRoute: () -> Unit,
     onStartAddPin: (com.example.data.db.AssetType) -> Unit,
+    onUseGpsForPendingPin: () -> Unit = {},
     onDismissPendingPin: () -> Unit,
     onSaveNewPin: (com.example.data.db.AssetType, String, String, Double, List<String>) -> Unit,
     onStartEditPin: (AssetPinEntity) -> Unit,
     onMoveEditPinToCrosshair: () -> Unit,
+    onMoveEditPinToGps: () -> Unit = {},
+    onUpdateEditingPinMetadata: (String, String, Double, List<String>) -> Unit = { _, _, _, _ -> },
+    onSaveEditPinChanges: () -> Unit = {},
     onSaveEditPin: (String, String, Double, List<String>) -> Unit,
     onUpdatePinPhotos: (AssetPinEntity, List<String>) -> Unit = { _, _ -> },
     onCancelEditPin: () -> Unit,
@@ -294,6 +304,7 @@ fun MainMapScreen(
     onSetRepairPickType: (RepairType) -> Unit,
     onSnapRepairCrosshair: () -> Unit,
     onSnapRepairGps: () -> Unit,
+    onUseGpsForRepairForm: () -> Unit = {},
     onSelectCorridorCableForRepair: (com.example.geo.CorridorCandidate) -> Unit,
     onSaveRepairLog: (String, String, Double, String, List<String>) -> Unit,
     onUpdateRepairPhotos: (RepairLogEntity, List<String>) -> Unit = { _, _ -> },
@@ -315,6 +326,7 @@ fun MainMapScreen(
     onCancelImportPreview: () -> Unit,
     onConfirmImport: () -> Unit,
     onDismissUnsupportedSchema: () -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
     onDismissBanner: () -> Unit
 ) {
     var fabExpanded by remember { mutableStateOf(false) }
@@ -515,6 +527,11 @@ fun MainMapScreen(
     val tetherSnapped = state.repairPickSession?.tetherSnappedPoint
     val showGrid = true
 
+    val originalEditVertices = if (isEditRouteMode) state.routeEditSession?.originalVertices.orEmpty() else emptyList()
+    val ghostEditMoves = if (isEditRouteMode) state.routeEditSession?.ghostMoves.orEmpty() else emptyList()
+    val editingPinOriginal = state.pinEditSession?.originalPin
+    val editingPinCandidate = state.pinEditSession?.pin
+
     val renderData = remember(
         state.routes,
         state.corridorAnalysis,
@@ -523,6 +540,10 @@ fun MainMapScreen(
         state.selectedRouteUuid,
         activeDraftVertices,
         activeDraftColor,
+        originalEditVertices,
+        ghostEditMoves,
+        editingPinOriginal,
+        editingPinCandidate,
         isDrawingMode,
         isCrosshairTargetMode,
         isEditRouteMode,
@@ -547,6 +568,10 @@ fun MainMapScreen(
             selectedRouteUuid = state.selectedRouteUuid,
             activeDraftVertices = activeDraftVertices,
             activeDraftColorHex = activeDraftColor,
+            originalDraftVertices = originalEditVertices,
+            draftGhostMoves = ghostEditMoves,
+            editingPinOriginal = editingPinOriginal,
+            editingPinCandidate = editingPinCandidate,
             isDrawingMode = isDrawingMode,
             isCrosshairTargetMode = isCrosshairTargetMode,
             isEditRouteMode = isEditRouteMode,
@@ -604,7 +629,10 @@ fun MainMapScreen(
             onCameraCenterChanged = onCameraCenterChanged,
             onCameraMoving = onCameraMoving,
             onCameraBoundsChanged = onCameraBoundsChanged,
-            onCameraGestureActiveChanged = { active -> isCameraGestureActive = active }
+            onCameraGestureActiveChanged = { active ->
+                isCameraGestureActive = active
+                if (active) onUserCameraGestureStarted()
+            }
         )
 
         // Animated Spatial Burst Ring when dropping dots, snapping fiber, or deleting
@@ -702,6 +730,55 @@ fun MainMapScreen(
         val showSpeedDial = !isHudAutoHidden &&
             overlayState is ActiveOverlayState.Idle &&
             fabExpanded
+
+        // Compact Floating +/- Zoom Controls (accessible touch + mouse click fallback for preview/desktop)
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            tonalElevation = 4.dp,
+            shadowElevation = 6.dp,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End))
+                .padding(end = 10.dp)
+                .graphicsLayer { alpha = if (showSpeedDial) 0f else hudVisibilityAlpha }
+                .testTag("zoom_controls_pill")
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onZoomIn()
+                    },
+                    enabled = !showSpeedDial && !isHudAutoHidden,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pointerHoverHand()
+                        .testTag("zoom_in_button")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Zoom in")
+                }
+                HorizontalDivider(
+                    modifier = Modifier.width(28.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                )
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onZoomOut()
+                    },
+                    enabled = !showSpeedDial && !isHudAutoHidden,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pointerHoverHand()
+                        .testTag("zoom_out_button")
+                ) {
+                    Icon(Icons.Default.Remove, contentDescription = "Zoom out")
+                }
+            }
+        }
 
         // Fading backdrop dim scrim so everything except the Add actions menu & center FAB dims smoothly
         AnimatedVisibility(
@@ -1036,7 +1113,7 @@ fun MainMapScreen(
                                     details = details,
                                     onClose = onDismissSelection,
                                     onToggleVisibility = { onToggleRouteVisibility(details.route.uuid, details.route.isVisible) },
-                                    onEdit = { onOpenEditRouteDetails(details) },
+                                    onEdit = { onStartEditRoute(details) },
                                     onDelete = {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onRequestDeleteRoute(details.route)
@@ -1122,17 +1199,27 @@ fun MainMapScreen(
                                     onSelectPrevDot = onSelectPrevEditVertex,
                                     onSelectNextDot = onSelectNextEditVertex,
                                     onMoveHere = onMoveEditVertexToCrosshair,
+                                    onMoveToGps = onMoveEditVertexToGps,
                                     onDeleteDot = onDeleteEditVertex,
                                     onFlipOrigin = onFlipEditOrigin,
+                                    onEditDetails = {
+                                        val currentDetails = state.routes.find { it.route.uuid == edit.route.uuid }
+                                            ?.copy(route = edit.route)
+                                            ?: FiberRouteWithDetails(edit.route, emptyList(), repairCount = 0)
+                                        onOpenEditRouteDetails(currentDetails)
+                                    },
                                     onCancel = onCancelEditRoute,
                                     onSave = onSaveEditRoute
                                 )
                             }
                             is ActiveOverlayState.DrawingHud.EditPin -> EditPinActionDock(
                                 pin = overlayState.session.pin,
+                                originalPin = overlayState.session.originalPin,
                                 onMoveHere = onMoveEditPinToCrosshair,
+                                onMoveToGps = onMoveEditPinToGps,
                                 onEditDetails = { showEditPinMetadataDialog = true },
-                                onCancel = onCancelEditPin
+                                onCancel = onCancelEditPin,
+                                onSaveChanges = onSaveEditPinChanges
                             )
                             is ActiveOverlayState.SnapRepairSheet -> {
                                 val snapSession = overlayState.session
@@ -1199,8 +1286,11 @@ fun MainMapScreen(
     }
 
     if (state.showRouteSetupDialog) {
+        val isEditingActiveRoute = state.mode == MapInteractionMode.EDIT_ROUTE &&
+            state.routeEditSession?.route?.uuid == state.editingRouteForDialog?.route?.uuid
         RouteSetupDialog(
             editingRoute = state.editingRouteForDialog,
+            isAlreadyEditingDots = isEditingActiveRoute,
             onDismiss = onDismissRouteSetup,
             onStartDrawing = onStartDrawingRoute,
             onSaveEditedDetails = onSaveEditedRouteDetails,
@@ -1212,6 +1302,7 @@ fun MainMapScreen(
         AssetPinDialog(
             pending = state.pendingPinPlacement,
             onDismiss = onDismissPendingPin,
+            onUseGps = onUseGpsForPendingPin,
             onSave = onSaveNewPin
         )
     }
@@ -1222,7 +1313,7 @@ fun MainMapScreen(
             onDismiss = { showEditPinMetadataDialog = false },
             onSave = { lbl, nts, loopM, photos ->
                 showEditPinMetadataDialog = false
-                onSaveEditPin(lbl, nts, loopM, photos)
+                onUpdateEditingPinMetadata(lbl, nts, loopM, photos)
             }
         )
     }
@@ -1270,6 +1361,9 @@ fun MainMapScreen(
         MapSettingsSheet(
             settings = state.settings,
             availableUpdate = state.availableUpdate,
+            isCheckingForUpdates = state.isCheckingForUpdates,
+            updateCheckStatusMessage = state.updateCheckStatusMessage,
+            onCheckForUpdatesClick = onCheckForUpdates,
             onDismiss = { onSetShowMapSettings(false) },
             onPickPmtilesClick = { pmtilesPicker.launch(arrayOf("*/*")) },
             onInstallPhilippinesPmtilesClick = { philippinesPmtilesPicker.launch(arrayOf("*/*")) },
@@ -1344,6 +1438,7 @@ fun MainMapScreen(
                 session = repairSession,
                 technicianName = state.settings.technicianName,
                 onDismiss = onCancelRepairPick,
+                onUseGps = onUseGpsForRepairForm,
                 onSave = onSaveRepairLog
             )
         }

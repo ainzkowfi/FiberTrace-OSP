@@ -4,6 +4,10 @@ import android.graphics.PointF
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -15,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import com.example.data.db.AssetPinEntity
@@ -37,10 +42,12 @@ import com.example.ui.components.OtdrActionDock
 import com.example.ui.components.OtdrLiveCountdownPill
 import com.example.ui.components.PinInspectionActionDock
 import com.example.ui.components.RepairInspectionActionDock
+import com.example.ui.components.RepairLogSheet
 import com.example.ui.components.RepairPickActionDock
 import com.example.ui.components.RoadMeasureActionDock
 import com.example.ui.components.RouteInspectionActionDock
 import com.example.ui.theme.FiberTraceTheme
+import com.example.viewmodel.SnapAnchor
 import com.example.viewmodel.ActiveOverlayState
 import com.example.viewmodel.AnchorBubbleState
 import com.example.viewmodel.DrawingInputMode
@@ -372,14 +379,14 @@ class OverlayHudArchitectureTest {
         )
 
         AssetType.entries.forEach { type ->
-            composeRule.onNodeWithTag("asset_type_${type.name}").assertIsDisplayed()
+            composeRule.onNodeWithTag("asset_type_${type.name}").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithTag("asset_shape_${type.name}", useUnmergedTree = true).assertIsDisplayed()
         }
 
         // Select ROUTER -> updates header icon to Router Hexagon
-        composeRule.onNodeWithTag("asset_type_${AssetType.ROUTER.name}").performClick()
+        composeRule.onNodeWithTag("asset_type_${AssetType.ROUTER.name}").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("selected_asset_pin_shape").assert(
+        composeRule.onNodeWithTag("selected_asset_pin_shape").performScrollTo().assert(
             SemanticsMatcher.expectValue(
                 SemanticsProperties.ContentDescription,
                 listOf("${AssetType.ROUTER.label} (${AssetPinVisuals.shapeName(AssetType.ROUTER)})")
@@ -387,12 +394,146 @@ class OverlayHudArchitectureTest {
         )
 
         // Select SLACK_COIL -> expands Loop Length input and saves selected type
-        composeRule.onNodeWithTag("asset_type_${AssetType.SLACK_COIL.name}").performClick()
+        composeRule.onNodeWithTag("asset_type_${AssetType.SLACK_COIL.name}").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("loop_meters_input").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("save_pin_button").performScrollTo().performClick()
 
         assertEquals(AssetType.SLACK_COIL, savedType)
         assertEquals(20.0, savedLoopMeters ?: -1.0, 0.01)
+    }
+
+    @Test
+    fun `inspection cards are read-only while edit docks expose Save Changes Cancel and To GPS`() {
+        val route = sampleRoute()
+        val originalPin = samplePin()
+        val movedPin = originalPin.copy(latitude = 8.053, longitude = 126.060, chainageMeters = 330.0)
+        var savedPin = false
+        var gpsPinMoved = false
+
+        composeRule.setContent {
+            FiberTraceTheme(darkTheme = true) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PinInspectionActionDock(
+                        pin = originalPin,
+                        onClose = {},
+                        onToggleVisibility = {},
+                        onEdit = {},
+                        onOpenPhotos = {},
+                        onDelete = {}
+                    )
+                    EditPinActionDock(
+                        pin = movedPin,
+                        originalPin = originalPin,
+                        onMoveHere = {},
+                        onMoveToGps = { gpsPinMoved = true },
+                        onEditDetails = {},
+                        onCancel = {},
+                        onSaveChanges = { savedPin = true }
+                    )
+                }
+            }
+        }
+
+        // Read-only inspection card has no standalone Move button
+        composeRule.onNodeWithText("Move Here").assertDoesNotExist()
+        composeRule.onNodeWithTag("pin_enter_edit_mode_button").assertIsDisplayed()
+
+        // Edit Pin dock exposes Save Changes, Cancel, Move to GPS, Details, and live delta/coords
+        composeRule.onNodeWithTag("edit_pin_details_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_pin_move_crosshair_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("edit_pin_use_gps_button").performClick()
+        composeRule.onNodeWithTag("save_edit_pin_button").performClick()
+        composeRule.onNodeWithTag("cancel_edit_pin_button").assertIsDisplayed()
+
+        assertTrue(gpsPinMoved)
+        assertTrue(savedPin)
+    }
+
+    @Test
+    fun `asset pin dialog Use My GPS updates location without wiping typed label`() {
+        var savedLabel = ""
+        composeRule.setContent {
+            var pending by remember {
+                mutableStateOf(
+                    PendingPinPlacement(
+                        latitude = 8.05000,
+                        longitude = 126.06000,
+                        snappedRouteUuid = null,
+                        snappedRouteName = null,
+                        chainageMeters = 0.0,
+                        initialAssetType = AssetType.NAP,
+                        placementId = 101L
+                    )
+                )
+            }
+            FiberTraceTheme(darkTheme = true) {
+                AssetPinDialog(
+                    pending = pending,
+                    onDismiss = {},
+                    onUseGps = {
+                        pending = pending.copy(
+                            latitude = 8.05500,
+                            longitude = 126.06200,
+                            snappedRouteUuid = "route-1",
+                            snappedRouteName = "Trunk Alpha",
+                            chainageMeters = 320.0
+                        )
+                    },
+                    onSave = { _, label, _, _, _ -> savedLabel = label }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("pin_label_input").performScrollTo().performTextInput("NAP-GPS-01")
+        composeRule.onNodeWithTag("pin_use_gps_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("8.05500, 126.06200").assertIsDisplayed()
+        composeRule.onNodeWithTag("save_pin_button").performScrollTo().performClick()
+        assertEquals("NAP-GPS-01", savedLabel)
+    }
+
+    @Test
+    fun `repair log sheet exposes Use My GPS button and updates snapped chainage`() {
+        val route = sampleRoute()
+        composeRule.setContent {
+            var session by remember {
+                mutableStateOf(
+                    RepairPickSession(
+                        repairType = RepairType.POINT_SPLICE,
+                        pointA = SnapAnchor(
+                            routeWithDetails = route,
+                            rawPoint = LatLngPoint(8.0510, 126.0600),
+                            snappedPoint = LatLngPoint(8.0510, 126.0600),
+                            chainageMeters = 110.0
+                        ),
+                        showRepairForm = true
+                    )
+                )
+            }
+            FiberTraceTheme(darkTheme = true) {
+                RepairLogSheet(
+                    session = session,
+                    technicianName = "Tech",
+                    onDismiss = {},
+                    onUseGps = {
+                        session = session.copy(
+                            pointA = SnapAnchor(
+                                routeWithDetails = route,
+                                rawPoint = LatLngPoint(8.0545, 126.0600),
+                                snappedPoint = LatLngPoint(8.0545, 126.0600),
+                                chainageMeters = 500.0
+                            )
+                        )
+                    },
+                    onSave = { _, _, _, _, _ -> }
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Snapped Chainage: 110 m").assertIsDisplayed()
+        composeRule.onNodeWithTag("repair_form_use_gps_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Snapped Chainage: 500 m").assertIsDisplayed()
     }
 }

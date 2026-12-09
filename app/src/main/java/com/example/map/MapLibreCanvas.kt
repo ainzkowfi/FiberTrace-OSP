@@ -18,6 +18,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -117,6 +119,8 @@ data class MapRenderData(
     val repairs: List<RepairLogEntity>,
     val selectedRouteUuid: String?,
     val activeDraftVertices: List<LatLngPoint>,
+    val originalDraftVertices: List<LatLngPoint> = emptyList(),
+    val draftGhostMoves: List<Pair<LatLngPoint, LatLngPoint>> = emptyList(),
     val activeDraftColorHex: String?,
     val isDrawingMode: Boolean,
     val isCrosshairTargetMode: Boolean = false,
@@ -125,6 +129,8 @@ data class MapRenderData(
     val showEditMidpoints: Boolean = false,
     val showExtendPulseHalo: Boolean = false,
     val extendFromStartOrigin: Boolean = false,
+    val editingPinOriginal: AssetPinEntity? = null,
+    val editingPinCandidate: AssetPinEntity? = null,
     val snapTetherStart: LatLngPoint?,
     val snapTetherEnd: LatLngPoint?,
     val otdrFaultPoint: LatLngPoint?,
@@ -145,6 +151,10 @@ private object LayerIds {
     const val LYR_SERVICE_AREA_LINE = "ft-lyr-service-area-line"
     const val LYR_SERVICE_AREA_LABEL = "ft-lyr-service-area-label"
 
+    const val SRC_REPAIR_SPANS = "ft-src-repair-spans"
+    const val LYR_REPAIR_SPANS_GLOW = "ft-lyr-repair-spans-glow"
+    const val LYR_REPAIR_SPANS_DASH = "ft-lyr-repair-spans-dash"
+
     const val SRC_SOLO_CASING = "ft-src-solo-casing"
     const val LYR_SOLO_CASING = "ft-lyr-solo-casing"
     const val SRC_SOLO_LINES = "ft-src-solo-lines"
@@ -160,13 +170,16 @@ private object LayerIds {
     const val LYR_CORRIDOR_BADGE_BG = "ft-lyr-corridor-badge-bg"
     const val LYR_CORRIDOR_BADGE_TXT = "ft-lyr-corridor-badge-txt"
 
-    const val SRC_REPAIR_SPANS = "ft-src-repair-spans"
-    const val LYR_REPAIR_SPANS_GLOW = "ft-lyr-repair-spans-glow"
-    const val LYR_REPAIR_SPANS_DASH = "ft-lyr-repair-spans-dash"
-
     const val SRC_REPAIR_POINTS = "ft-src-repair-points"
     const val LYR_REPAIR_POINTS = "ft-lyr-repair-points"
     const val LYR_REPAIR_SUSPECT = "ft-lyr-repair-suspect"
+
+    const val SRC_EDIT_GHOST_CONNECTORS = "ft-src-edit-ghost-connectors"
+    const val LYR_EDIT_GHOST_CONNECTORS = "ft-lyr-edit-ghost-connectors"
+    const val SRC_EDIT_GHOST_DOTS = "ft-src-edit-ghost-dots"
+    const val LYR_EDIT_GHOST_DOTS = "ft-lyr-edit-ghost-dots"
+    const val SRC_EDIT_GHOST_PIN = "ft-src-edit-ghost-pin"
+    const val LYR_EDIT_GHOST_PIN = "ft-lyr-edit-ghost-pin"
 
     const val SRC_PINS = "ft-src-pins"
     const val LYR_PIN_CIRCLES = "ft-lyr-pin-circles"
@@ -456,13 +469,20 @@ fun MapLibreCanvas(
         }
     }
 
-    // Apply active PMTiles camera bounds (with small edge offset) and min/max zoom constraints
-    LaunchedEffect(mapInstance, viewportBounds) {
+    // Apply active PMTiles + Home Service Area camera target bounds and min/max zoom constraints
+    LaunchedEffect(mapInstance, viewportBounds, renderData.serviceAreaConfig) {
         val map = mapInstance ?: return@LaunchedEffect
         val bounds = viewportBounds ?: return@LaunchedEffect
+        val effectiveBounds = GeoMath.resolveEffectiveCameraBounds(
+            viewportSouth = bounds.minLat,
+            viewportWest = bounds.minLng,
+            viewportNorth = bounds.maxLat,
+            viewportEast = bounds.maxLng,
+            serviceArea = renderData.serviceAreaConfig
+        )
         val latLngBounds = LatLngBounds.Builder()
-            .include(LatLng(bounds.minLat, bounds.minLng))
-            .include(LatLng(bounds.maxLat, bounds.maxLng))
+            .include(LatLng(effectiveBounds.south, effectiveBounds.west))
+            .include(LatLng(effectiveBounds.north, effectiveBounds.east))
             .build()
         map.setLatLngBoundsForCameraTarget(latLngBounds)
         map.setMinZoomPreference(bounds.minZoom)
@@ -471,8 +491,8 @@ fun MapLibreCanvas(
         val pos = map.cameraPosition
         val currentTarget = pos.target
         if (currentTarget != null) {
-            val clampedLat = currentTarget.latitude.coerceIn(bounds.minLat, bounds.maxLat)
-            val clampedLng = currentTarget.longitude.coerceIn(bounds.minLng, bounds.maxLng)
+            val clampedLat = currentTarget.latitude.coerceIn(effectiveBounds.south, effectiveBounds.north)
+            val clampedLng = currentTarget.longitude.coerceIn(effectiveBounds.west, effectiveBounds.east)
             val clampedZoom = pos.zoom.coerceIn(bounds.minZoom, bounds.maxZoom)
             if (clampedLat != currentTarget.latitude ||
                 clampedLng != currentTarget.longitude ||
@@ -550,8 +570,17 @@ fun MapLibreCanvas(
                 map.moveCamera(update)
             }
         } else if (cmd.latitude != null && cmd.longitude != null) {
-            val clampedLat = latestViewportBounds?.let { cmd.latitude.coerceIn(it.minLat, it.maxLat) } ?: cmd.latitude
-            val clampedLng = latestViewportBounds?.let { cmd.longitude.coerceIn(it.minLng, it.maxLng) } ?: cmd.longitude
+            val effBounds = latestViewportBounds?.let { vp ->
+                GeoMath.resolveEffectiveCameraBounds(
+                    viewportSouth = vp.minLat,
+                    viewportWest = vp.minLng,
+                    viewportNorth = vp.maxLat,
+                    viewportEast = vp.maxLng,
+                    serviceArea = latestRenderData.serviceAreaConfig
+                )
+            }
+            val clampedLat = effBounds?.let { cmd.latitude.coerceIn(it.south, it.north) } ?: cmd.latitude
+            val clampedLng = effBounds?.let { cmd.longitude.coerceIn(it.west, it.east) } ?: cmd.longitude
             val target = LatLng(clampedLat, clampedLng)
             val targetZoom = cmd.zoom?.coerceIn(minZ, maxZ)
             val update = if (targetZoom != null) {
@@ -575,7 +604,36 @@ fun MapLibreCanvas(
     }
 
     AndroidView(
-        modifier = modifier,
+        modifier = modifier.pointerInput(mapInstance, mapView) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    if (event.type == PointerEventType.Scroll) {
+                        val map = mapInstance ?: continue
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - mapView.lastWheelHandledEventTime < 35L) continue
+                        val change = event.changes.firstOrNull() ?: continue
+                        val scrollY = -change.scrollDelta.y
+                        if (scrollY == 0f || scrollY.isNaN()) continue
+                        val minZ = latestViewportBounds?.minZoom ?: 5.0
+                        val maxZ = latestViewportBounds?.maxZoom ?: 20.0
+                        val clampedDelta = MouseInputHelper.resolveWheelZoomStep(
+                            vScroll = scrollY,
+                            scrollFallback = 0f,
+                            currentZoom = map.cameraPosition.zoom,
+                            minZoom = minZ,
+                            maxZoom = maxZ
+                        ) ?: continue
+                        val focus = android.graphics.Point(
+                            kotlin.math.round(change.position.x).toInt().coerceIn(0, mapView.width.coerceAtLeast(1)),
+                            kotlin.math.round(change.position.y).toInt().coerceIn(0, mapView.height.coerceAtLeast(1))
+                        )
+                        map.moveCamera(CameraUpdateFactory.zoomBy(clampedDelta, focus))
+                        change.consume()
+                    }
+                }
+            }
+        },
         factory = {
             mapView.isFocusable = true
             mapView.isFocusableInTouchMode = true
@@ -623,8 +681,8 @@ fun MapLibreCanvas(
                         )
                         if (clampedDelta != null) {
                             val focus = android.graphics.Point(
-                                kotlin.math.round(event.x).toInt(),
-                                kotlin.math.round(event.y).toInt()
+                                kotlin.math.round(event.x).toInt().coerceIn(0, mapView.width.coerceAtLeast(1)),
+                                kotlin.math.round(event.y).toInt().coerceIn(0, mapView.height.coerceAtLeast(1))
                             )
                             map.moveCamera(CameraUpdateFactory.zoomBy(clampedDelta, focus))
                         }
@@ -914,16 +972,27 @@ fun MapLibreCanvas(
                 }
                 map.setMinZoomPreference(minZ)
                 map.setMaxZoomPreference(maxZ)
-                if (bounds != null) {
+                val initialEffBounds = if (bounds != null) {
+                    GeoMath.resolveEffectiveCameraBounds(
+                        viewportSouth = bounds.minLat,
+                        viewportWest = bounds.minLng,
+                        viewportNorth = bounds.maxLat,
+                        viewportEast = bounds.maxLng,
+                        serviceArea = latestRenderData.serviceAreaConfig
+                    )
+                } else {
+                    latestRenderData.serviceAreaConfig?.takeIf { it.isConfigured && it.bounds.isValid }?.bounds
+                }
+                if (initialEffBounds != null) {
                     map.setLatLngBoundsForCameraTarget(
                         LatLngBounds.Builder()
-                            .include(LatLng(bounds.minLat, bounds.minLng))
-                            .include(LatLng(bounds.maxLat, bounds.maxLng))
+                            .include(LatLng(initialEffBounds.south, initialEffBounds.west))
+                            .include(LatLng(initialEffBounds.north, initialEffBounds.east))
                             .build()
                     )
                 }
-                val startLat = bounds?.let { initialLat.coerceIn(it.minLat, it.maxLat) } ?: initialLat
-                val startLng = bounds?.let { initialLng.coerceIn(it.minLng, it.maxLng) } ?: initialLng
+                val startLat = initialEffBounds?.let { initialLat.coerceIn(it.south, it.north) } ?: initialLat
+                val startLng = initialEffBounds?.let { initialLng.coerceIn(it.west, it.east) } ?: initialLng
                 val startZoom = initialZoom.coerceIn(minZ, maxZ)
                 map.cameraPosition = CameraPosition.Builder()
                     .target(LatLng(startLat, startLng))
@@ -1102,14 +1171,17 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         LayerIds.SRC_GRID,
         LayerIds.SRC_SERVICE_AREA_FILL,
         LayerIds.SRC_SERVICE_AREA_LINE,
+        LayerIds.SRC_REPAIR_SPANS,
         LayerIds.SRC_SOLO_CASING,
         LayerIds.SRC_SOLO_LINES,
         LayerIds.SRC_CORRIDOR_CASING,
         LayerIds.SRC_CORRIDOR_SEGMENTS,
         LayerIds.SRC_CORRIDOR_JUNCTIONS,
         LayerIds.SRC_CORRIDOR_BADGES,
-        LayerIds.SRC_REPAIR_SPANS,
         LayerIds.SRC_REPAIR_POINTS,
+        LayerIds.SRC_EDIT_GHOST_CONNECTORS,
+        LayerIds.SRC_EDIT_GHOST_DOTS,
+        LayerIds.SRC_EDIT_GHOST_PIN,
         LayerIds.SRC_PINS,
         LayerIds.SRC_DRAFT_LINE,
         LayerIds.SRC_DRAFT_MIDPOINTS,
@@ -1163,6 +1235,35 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
                     lineDasharray(arrayOf(4.0f, 3.0f)),
                     lineCap(Property.LINE_CAP_ROUND),
                     lineJoin(Property.LINE_JOIN_ROUND)
+                )
+                lineOpacityTransition = dataFade
+            }
+        )
+    }
+
+    // Replaced-span highlights are placed UNDER the fiber line so the underlying cable color remains clearly visible
+    if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_GLOW) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_REPAIR_SPANS_GLOW, LayerIds.SRC_REPAIR_SPANS).apply {
+                setProperties(
+                    lineColor("#FFB300"),
+                    lineWidth(12f),
+                    lineOpacity(0.28f),
+                    lineCap(Property.LINE_CAP_BUTT)
+                )
+                lineOpacityTransition = dataFade
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_DASH) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_REPAIR_SPANS_DASH, LayerIds.SRC_REPAIR_SPANS).apply {
+                setProperties(
+                    lineColor("#FF3D57"),
+                    lineWidth(8.5f),
+                    lineDasharray(arrayOf(2.0f, 1.5f)),
+                    lineCap(Property.LINE_CAP_BUTT)
                 )
                 lineOpacityTransition = dataFade
             }
@@ -1258,34 +1359,6 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         )
     }
 
-    if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_GLOW) == null) {
-        style.addLayer(
-            LineLayer(LayerIds.LYR_REPAIR_SPANS_GLOW, LayerIds.SRC_REPAIR_SPANS).apply {
-                setProperties(
-                    lineColor("#FFB300"),
-                    lineWidth(10f),
-                    lineOpacity(0.38f),
-                    lineCap(Property.LINE_CAP_ROUND)
-                )
-                lineOpacityTransition = dataFade
-            }
-        )
-    }
-
-    if (style.getLayer(LayerIds.LYR_REPAIR_SPANS_DASH) == null) {
-        style.addLayer(
-            LineLayer(LayerIds.LYR_REPAIR_SPANS_DASH, LayerIds.SRC_REPAIR_SPANS).apply {
-                setProperties(
-                    lineColor("#FF3D57"),
-                    lineWidth(4.5f),
-                    lineDasharray(arrayOf(2.0f, 1.5f)),
-                    lineCap(Property.LINE_CAP_BUTT)
-                )
-                lineOpacityTransition = dataFade
-            }
-        )
-    }
-
     if (style.getLayer(LayerIds.LYR_REPAIR_SUSPECT) == null) {
         style.addLayer(
             CircleLayer(LayerIds.LYR_REPAIR_SUSPECT, LayerIds.SRC_REPAIR_POINTS)
@@ -1298,13 +1371,13 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
         )
     }
 
-    // Perpendicular "necklace" crossbar sitting strictly across the fiber cable width
+    // Crisp 20dp perpendicular cross-strip markers and replaced-span end-caps
     if (style.getLayer(LayerIds.LYR_REPAIR_POINTS) == null) {
         style.addLayer(
             SymbolLayer(LayerIds.LYR_REPAIR_POINTS, LayerIds.SRC_REPAIR_POINTS).apply {
                 setProperties(
                     iconImage(Expression.get("iconId")),
-                    iconSize(0.38f),
+                    iconSize(0.50f),
                     iconRotate(Expression.get("bearing")),
                     iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
                     iconAllowOverlap(true),
@@ -1312,6 +1385,49 @@ private fun ensureOverlaySourcesAndLayers(style: Style, styleMode: MapStyleMode)
                     iconOpacity(Expression.get("opacity"))
                 )
                 iconOpacityTransition = dataFade
+            }
+        )
+    }
+
+    // Edit Mode Ghost Preview: dashed tether + ghost pin (alpha 0.35f) + ghost vertex dots (alpha 0.35f)
+    if (style.getLayer(LayerIds.LYR_EDIT_GHOST_CONNECTORS) == null) {
+        style.addLayer(
+            LineLayer(LayerIds.LYR_EDIT_GHOST_CONNECTORS, LayerIds.SRC_EDIT_GHOST_CONNECTORS).apply {
+                setProperties(
+                    lineColor("#FFB300"),
+                    lineWidth(2.2f),
+                    lineOpacity(0.88f),
+                    lineDasharray(arrayOf(2.4f, 1.8f)),
+                    lineCap(Property.LINE_CAP_ROUND)
+                )
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_EDIT_GHOST_DOTS) == null) {
+        style.addLayer(
+            CircleLayer(LayerIds.LYR_EDIT_GHOST_DOTS, LayerIds.SRC_EDIT_GHOST_DOTS).apply {
+                setProperties(
+                    circleColor("#94A3B8"),
+                    circleRadius(8.0f),
+                    circleOpacity(0.35f),
+                    circleStrokeColor("#73FFFFFF"),
+                    circleStrokeWidth(1.5f)
+                )
+            }
+        )
+    }
+
+    if (style.getLayer(LayerIds.LYR_EDIT_GHOST_PIN) == null) {
+        style.addLayer(
+            SymbolLayer(LayerIds.LYR_EDIT_GHOST_PIN, LayerIds.SRC_EDIT_GHOST_PIN).apply {
+                setProperties(
+                    iconImage(Expression.get("iconId")),
+                    iconSize(0.54f),
+                    iconAllowOverlap(true),
+                    iconIgnorePlacement(true),
+                    iconOpacity(0.35f)
+                )
             }
         )
     }
@@ -1584,6 +1700,9 @@ private object OverlayIconIds {
     const val REPAIR_RED = "ft-repair-red"
     const val REPAIR_AMBER = "ft-repair-amber"
     const val REPAIR_DIM = "ft-repair-dim"
+    const val REPAIR_CAP_RED = "ft-repair-cap-red"
+    const val REPAIR_CAP_AMBER = "ft-repair-cap-amber"
+    const val REPAIR_CAP_DIM = "ft-repair-cap-dim"
 }
 
 private fun registerOverlaySymbolBitmaps(style: Style) {
@@ -1603,7 +1722,10 @@ private fun registerOverlaySymbolBitmaps(style: Style) {
         OverlayIconIds.PIN_ROUTER_DIM to createAssetShapeBitmap(AssetType.ROUTER, muted),
         OverlayIconIds.REPAIR_RED to createRepairNecklaceBitmap(android.graphics.Color.parseColor("#FF3D57")),
         OverlayIconIds.REPAIR_AMBER to createRepairNecklaceBitmap(android.graphics.Color.parseColor("#FFB300")),
-        OverlayIconIds.REPAIR_DIM to createRepairNecklaceBitmap(muted)
+        OverlayIconIds.REPAIR_DIM to createRepairNecklaceBitmap(muted),
+        OverlayIconIds.REPAIR_CAP_RED to createRepairEndCapBitmap(android.graphics.Color.parseColor("#FF3D57")),
+        OverlayIconIds.REPAIR_CAP_AMBER to createRepairEndCapBitmap(android.graphics.Color.parseColor("#FFB300")),
+        OverlayIconIds.REPAIR_CAP_DIM to createRepairEndCapBitmap(muted)
     )
     entries.forEach { (id, bmp) ->
         if (style.getImage(id) == null) {
@@ -1727,9 +1849,9 @@ private fun createAssetShapeBitmap(type: AssetType, fillColorInt: Int): Bitmap {
 }
 
 /**
- * Generates a compact perpendicular collar ("necklace") crossbar matching the width of a fiber cable.
- * Oriented horizontally across the vertical cable axis so `iconRotate(bearing)` keeps it 90 degrees
- * across the cable at every zoom level.
+ * Generates a crisp, compact 20dp perpendicular cross-strip marker across the fiber line.
+ * Drawn horizontal across the vertical cable axis (`halfLen = 20f` at `iconSize(0.50f)` -> 20dp)
+ * with high-contrast dark border and bright amber/red core so the cable color remains distinct.
  */
 private fun createRepairNecklaceBitmap(coreColorInt: Int): Bitmap {
     val size = 64
@@ -1738,27 +1860,55 @@ private fun createRepairNecklaceBitmap(coreColorInt: Int): Bitmap {
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bitmap)
 
-    val halfLen = 13.5f
-    val darkRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val halfLen = 20f
+    val darkBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 13.5f
-        strokeCap = Paint.Cap.ROUND
-        color = android.graphics.Color.argb(145, 11, 17, 30)
+        strokeWidth = 10.5f
+        strokeCap = Paint.Cap.BUTT
+        color = android.graphics.Color.argb(235, 11, 17, 30)
     }
-    val whiteCollar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    val innerBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 11.0f
-        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 7.5f
+        strokeCap = Paint.Cap.BUTT
         color = android.graphics.Color.WHITE
     }
     val coreBar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6.5f
-        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 5.0f
+        strokeCap = Paint.Cap.BUTT
         color = coreColorInt
     }
-    canvas.drawLine(cx - halfLen, cy, cx + halfLen, cy, darkRim)
-    canvas.drawLine(cx - halfLen, cy, cx + halfLen, cy, whiteCollar)
+    canvas.drawLine(cx - halfLen, cy, cx + halfLen, cy, darkBorder)
+    canvas.drawLine(cx - (halfLen - 1.5f), cy, cx + (halfLen - 1.5f), cy, innerBorder)
+    canvas.drawLine(cx - (halfLen - 1.5f), cy, cx + (halfLen - 1.5f), cy, coreBar)
+    return bitmap
+}
+
+/**
+ * Generates a crisp perpendicular end-cap tick marker for replaced fiber span boundaries.
+ */
+private fun createRepairEndCapBitmap(coreColorInt: Int): Bitmap {
+    val size = 64
+    val cx = size / 2f
+    val cy = size / 2f
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bitmap)
+
+    val halfLen = 17.5f
+    val darkBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 8.5f
+        strokeCap = Paint.Cap.SQUARE
+        color = android.graphics.Color.argb(230, 11, 17, 30)
+    }
+    val coreBar = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 4.5f
+        strokeCap = Paint.Cap.BUTT
+        color = coreColorInt
+    }
+    canvas.drawLine(cx - halfLen, cy, cx + halfLen, cy, darkBorder)
     canvas.drawLine(cx - halfLen, cy, cx + halfLen, cy, coreBar)
     return bitmap
 }
@@ -1836,13 +1986,14 @@ private fun pushRenderDataToStyle(
     val visibleRouteMap = data.routes.filter { it.route.isVisible }.associateBy { it.route.uuid }
 
     // If a route is selected/isolated, render its full polyline prominently on top
-    // and gray out all other solo + corridor lines!
+    // (or as 0.35f Ghost original while editing its dots), and gray out all other lines.
     if (selectedId != null) {
         data.routes.filter { it.route.isVisible && it.vertices.size >= 2 }.forEach { details ->
             val pts = details.vertices.map { Point.fromLngLat(it.longitude, it.latitude) }
             val line = LineString.fromLngLats(pts)
             val isSelected = details.route.uuid == selectedId
-            if (isSelected) {
+            val isGhostOriginalSelected = isSelected && data.isEditRouteMode
+            if (isSelected && !isGhostOriginalSelected) {
                 soloCasingFeatures.add(
                     Feature.fromGeometry(line).apply {
                         addStringProperty("color", "#FFFFFF")
@@ -1854,8 +2005,8 @@ private fun pushRenderDataToStyle(
             soloFeatures.add(
                 Feature.fromGeometry(line).apply {
                     addStringProperty("color", if (isSelected) details.route.colorHex else mutedGray)
-                    addNumberProperty("width", if (isSelected) 6f else 3.2f)
-                    addNumberProperty("opacity", if (isSelected) 1.0f else 0.5f)
+                    addNumberProperty("width", if (isGhostOriginalSelected) 4.5f else if (isSelected) 6f else 3.2f)
+                    addNumberProperty("opacity", if (isGhostOriginalSelected) 0.35f else if (isSelected) 1.0f else 0.5f)
                 }
             )
         }
@@ -1942,7 +2093,8 @@ private fun pushRenderDataToStyle(
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_SOLO_LINES)
         ?.setGeoJson(FeatureCollection.fromFeatures(soloFeatures))
 
-    // 3. Repair spans & perpendicular necklace repair markers
+    // 3. Repair spans (strictly bounded [startChainageMeters..endChainageMeters] with perpendicular end-caps)
+    //    & 20dp cross-strip point markers
     val spanFeatures = mutableListOf<Feature>()
     val pointRepairFeatures = mutableListOf<Feature>()
     data.repairs.filter { it.isVisible }.forEach { repair ->
@@ -1950,51 +2102,84 @@ private fun pushRenderDataToStyle(
         val isDimmed = selectedId != null && repair.routeUuid != selectedId
         val isSuspect = data.otdrSuspectRepairUuids.contains(repair.uuid)
         val routePts = routeDetails?.vertices?.map { LatLngPoint(it.latitude, it.longitude) }.orEmpty()
-        if (repair.repairType == RepairType.REPLACED_SPAN.name && repair.endChainageMeters != null && routeDetails != null) {
-            val pts = GeoMath.extractSubPolyline(
-                routePts,
-                repair.startChainageMeters,
-                repair.endChainageMeters
+        val boundedSpan = if (repair.repairType == RepairType.REPLACED_SPAN.name && repair.endChainageMeters != null && routeDetails != null) {
+            GeoMath.computeBoundedRepairSpan(
+                routePoints = routePts,
+                startChainageMeters = repair.startChainageMeters,
+                endChainageMeters = repair.endChainageMeters
             )
-            if (pts.size >= 2) {
-                spanFeatures.add(
-                    Feature.fromGeometry(
-                        LineString.fromLngLats(pts.map { Point.fromLngLat(it.longitude, it.latitude) })
-                    )
+        } else null
+
+        if (boundedSpan != null) {
+            spanFeatures.add(
+                Feature.fromGeometry(
+                    LineString.fromLngLats(boundedSpan.polyline.map { Point.fromLngLat(it.longitude, it.latitude) })
                 )
+            )
+            val capIconId = when {
+                isDimmed -> OverlayIconIds.REPAIR_CAP_DIM
+                isSuspect -> OverlayIconIds.REPAIR_CAP_AMBER
+                else -> OverlayIconIds.REPAIR_CAP_RED
             }
-        }
-        val cableBearing = GeoMath.bearingAtDistanceDegrees(routePts, repair.startChainageMeters)
-        val repairIconId = when {
-            isDimmed -> OverlayIconIds.REPAIR_DIM
-            isSuspect -> OverlayIconIds.REPAIR_AMBER
-            else -> OverlayIconIds.REPAIR_RED
-        }
-        pointRepairFeatures.add(
-            Feature.fromGeometry(Point.fromLngLat(repair.startLng, repair.startLat)).apply {
-                addStringProperty("iconId", repairIconId)
-                addNumberProperty("bearing", cableBearing.toFloat())
-                addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
-                addBooleanProperty("isSuspect", isSuspect)
+            pointRepairFeatures.add(
+                Feature.fromGeometry(Point.fromLngLat(boundedSpan.startCapPoint.longitude, boundedSpan.startCapPoint.latitude)).apply {
+                    addStringProperty("iconId", capIconId)
+                    addNumberProperty("bearing", boundedSpan.startCapBearingDeg.toFloat())
+                    addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
+                    addBooleanProperty("isSuspect", isSuspect)
+                }
+            )
+            pointRepairFeatures.add(
+                Feature.fromGeometry(Point.fromLngLat(boundedSpan.endCapPoint.longitude, boundedSpan.endCapPoint.latitude)).apply {
+                    addStringProperty("iconId", capIconId)
+                    addNumberProperty("bearing", boundedSpan.endCapBearingDeg.toFloat())
+                    addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
+                    addBooleanProperty("isSuspect", false)
+                }
+            )
+        } else {
+            val cableBearing = GeoMath.bearingAtDistanceDegrees(routePts, repair.startChainageMeters)
+            val repairIconId = when {
+                isDimmed -> OverlayIconIds.REPAIR_DIM
+                isSuspect -> OverlayIconIds.REPAIR_AMBER
+                else -> OverlayIconIds.REPAIR_RED
             }
-        )
+            pointRepairFeatures.add(
+                Feature.fromGeometry(Point.fromLngLat(repair.startLng, repair.startLat)).apply {
+                    addStringProperty("iconId", repairIconId)
+                    addNumberProperty("bearing", cableBearing.toFloat())
+                    addNumberProperty("opacity", if (isDimmed) 0.45f else 1.0f)
+                    addBooleanProperty("isSuspect", isSuspect)
+                }
+            )
+        }
     }
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_REPAIR_SPANS)
         ?.setGeoJson(FeatureCollection.fromFeatures(spanFeatures))
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_REPAIR_POINTS)
         ?.setGeoJson(FeatureCollection.fromFeatures(pointRepairFeatures))
 
-    // 4. Asset Pins with distinct vector shapes per AssetType
-    val pinFeatures = data.pins.filter { it.isVisible }.map { pin ->
-        val isDimmed = selectedId != null && pin.routeUuid != selectedId
-        val iconId = when (pin.assetType) {
-            AssetType.OLT.name -> if (isDimmed) OverlayIconIds.PIN_OLT_DIM else OverlayIconIds.PIN_OLT
-            AssetType.NAP.name -> if (isDimmed) OverlayIconIds.PIN_NAP_DIM else OverlayIconIds.PIN_NAP
-            AssetType.SPLICE_CLOSURE.name -> if (isDimmed) OverlayIconIds.PIN_SC_DIM else OverlayIconIds.PIN_SC
-            AssetType.SLACK_COIL.name -> if (isDimmed) OverlayIconIds.PIN_LOOP_DIM else OverlayIconIds.PIN_LOOP
-            AssetType.ROUTER.name -> if (isDimmed) OverlayIconIds.PIN_ROUTER_DIM else OverlayIconIds.PIN_ROUTER
-            else -> if (isDimmed) OverlayIconIds.PIN_POLE_DIM else OverlayIconIds.PIN_POLE
-        }
+    // 4. Asset Pins (plus Edit Mode Ghost + Solid Pin Preview)
+    fun resolvePinIconId(assetType: String, isDimmed: Boolean): String = when (assetType) {
+        AssetType.OLT.name -> if (isDimmed) OverlayIconIds.PIN_OLT_DIM else OverlayIconIds.PIN_OLT
+        AssetType.NAP.name -> if (isDimmed) OverlayIconIds.PIN_NAP_DIM else OverlayIconIds.PIN_NAP
+        AssetType.SPLICE_CLOSURE.name -> if (isDimmed) OverlayIconIds.PIN_SC_DIM else OverlayIconIds.PIN_SC
+        AssetType.SLACK_COIL.name -> if (isDimmed) OverlayIconIds.PIN_LOOP_DIM else OverlayIconIds.PIN_LOOP
+        AssetType.ROUTER.name -> if (isDimmed) OverlayIconIds.PIN_ROUTER_DIM else OverlayIconIds.PIN_ROUTER
+        else -> if (isDimmed) OverlayIconIds.PIN_POLE_DIM else OverlayIconIds.PIN_POLE
+    }
+
+    val editingCandidate = data.editingPinCandidate
+    val editingOriginal = data.editingPinOriginal
+    val effectivePins = if (editingCandidate != null) {
+        data.pins.filter { it.isVisible && it.uuid != editingCandidate.uuid } + editingCandidate
+    } else {
+        data.pins.filter { it.isVisible }
+    }
+
+    val pinFeatures = effectivePins.map { pin ->
+        val isDimmed = selectedId != null && pin.routeUuid != selectedId && pin.uuid != editingCandidate?.uuid
+        val iconId = resolvePinIconId(pin.assetType, isDimmed)
         val displayLabel = if (pin.assetType == AssetType.SLACK_COIL.name && pin.loopMeters > 0.0) {
             "${pin.label} (+${GeoMath.formatCompactMeters(pin.loopMeters)})"
         } else {
@@ -2009,7 +2194,61 @@ private fun pushRenderDataToStyle(
     style.getSourceAs<GeoJsonSource>(LayerIds.SRC_PINS)
         ?.setGeoJson(FeatureCollection.fromFeatures(pinFeatures))
 
-    // 5. Active Drawing / Isolated Edit Overlay
+    // 4b. Ghost + Solid Preview overlays for moved pins and moved fiber vertex dots
+    val ghostConnectorFeatures = mutableListOf<Feature>()
+    val ghostDotFeatures = mutableListOf<Feature>()
+    val ghostPinFeatures = mutableListOf<Feature>()
+
+    if (editingOriginal != null && editingCandidate != null) {
+        val movedMeters = GeoMath.haversineMeters(
+            editingOriginal.latitude, editingOriginal.longitude,
+            editingCandidate.latitude, editingCandidate.longitude
+        )
+        if (movedMeters > 0.05) {
+            ghostPinFeatures.add(
+                Feature.fromGeometry(Point.fromLngLat(editingOriginal.longitude, editingOriginal.latitude)).apply {
+                    addStringProperty("iconId", resolvePinIconId(editingOriginal.assetType, isDimmed = false))
+                }
+            )
+            ghostConnectorFeatures.add(
+                Feature.fromGeometry(
+                    LineString.fromLngLats(
+                        listOf(
+                            Point.fromLngLat(editingOriginal.longitude, editingOriginal.latitude),
+                            Point.fromLngLat(editingCandidate.longitude, editingCandidate.latitude)
+                        )
+                    )
+                )
+            )
+        }
+    }
+
+    data.draftGhostMoves.forEach { (origPt, candidatePt) ->
+        if (GeoMath.haversineMeters(origPt, candidatePt) > 0.05) {
+            ghostDotFeatures.add(
+                Feature.fromGeometry(Point.fromLngLat(origPt.longitude, origPt.latitude))
+            )
+            ghostConnectorFeatures.add(
+                Feature.fromGeometry(
+                    LineString.fromLngLats(
+                        listOf(
+                            Point.fromLngLat(origPt.longitude, origPt.latitude),
+                            Point.fromLngLat(candidatePt.longitude, candidatePt.latitude)
+                        )
+                    )
+                )
+            )
+        }
+    }
+
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_EDIT_GHOST_CONNECTORS)
+        ?.setGeoJson(FeatureCollection.fromFeatures(ghostConnectorFeatures))
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_EDIT_GHOST_DOTS)
+        ?.setGeoJson(FeatureCollection.fromFeatures(ghostDotFeatures))
+    style.getSourceAs<GeoJsonSource>(LayerIds.SRC_EDIT_GHOST_PIN)
+        ?.setGeoJson(FeatureCollection.fromFeatures(ghostPinFeatures))
+
+    // 5. Active Drawing / Isolated Solid Edit Preview Overlay (alpha = 1.0f)
     val draftVerts = data.activeDraftVertices
     val draftLineFeatures = if (draftVerts.size >= 2) {
         listOf(

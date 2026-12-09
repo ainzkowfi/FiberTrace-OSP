@@ -121,16 +121,19 @@ class MouseAwareMapView(
     var onGenericMotionHandler: ((MotionEvent) -> Boolean)? = null
     var onHoverPositionChanged: ((Float, Float) -> Unit)? = null
     var onResolvePointerIconType: ((Float, Float) -> Int)? = null
+    var lastWheelHandledEventTime: Long = -1L
 
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE ||
             event.actionMasked == MotionEvent.ACTION_HOVER_ENTER
         ) {
+            if (!hasFocus()) requestFocus()
             onHoverPositionChanged?.invoke(event.x, event.y)
         } else if (event.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
             onHoverPositionChanged?.invoke(-1f, -1f)
         }
         if (onGenericMotionHandler?.invoke(event) == true) {
+            lastWheelHandledEventTime = event.eventTime
             return true
         }
         return super.dispatchGenericMotionEvent(event)

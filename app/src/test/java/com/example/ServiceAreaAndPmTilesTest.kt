@@ -203,4 +203,67 @@ class ServiceAreaAndPmTilesTest {
         val bearingEast = GeoMath.bearingAtDistanceDegrees(eastbound, targetMeters = 400.0)
         assertEquals(90.0, bearingEast, 1.0)
     }
+
+    @Test
+    fun gpsFollowAndCameraBoundsClampStrictlyToServiceArea() {
+        val sa = ServiceAreaConfig(
+            isConfigured = true,
+            areaName = "Trento Sector",
+            centerLat = 8.050,
+            centerLng = 126.065,
+            zoomLevel = 14.0,
+            bounds = ServiceAreaBounds(
+                north = 8.060,
+                south = 8.040,
+                east = 126.075,
+                west = 126.055
+            )
+        )
+
+        // Inside service area -> unchanged, not clamped
+        val inside = GeoMath.clampPointToServiceArea(LatLngPoint(8.050, 126.065), sa)
+        assertFalse(inside.wasClampedByServiceArea)
+        assertEquals(8.050, inside.target.latitude, 1e-6)
+        assertEquals(126.065, inside.target.longitude, 1e-6)
+
+        // Outside north-east -> clamped strictly to (8.060, 126.075)
+        val outside = GeoMath.clampPointToServiceArea(LatLngPoint(8.250, 126.350), sa)
+        assertTrue(outside.wasClampedByServiceArea)
+        assertEquals(8.060, outside.target.latitude, 1e-6)
+        assertEquals(126.075, outside.target.longitude, 1e-6)
+
+        // Effective camera bounds tighten tile bounds to Service Area bounds
+        val cameraBounds = GeoMath.resolveEffectiveCameraBounds(
+            viewportSouth = 4.0,
+            viewportWest = 116.0,
+            viewportNorth = 22.0,
+            viewportEast = 127.0,
+            serviceArea = sa
+        )
+        assertEquals(8.060, cameraBounds.north, 1e-6)
+        assertEquals(8.040, cameraBounds.south, 1e-6)
+        assertEquals(126.075, cameraBounds.east, 1e-6)
+        assertEquals(126.055, cameraBounds.west, 1e-6)
+    }
+
+    @Test
+    fun computeBoundedRepairSpanReturnsStrictlyBoundedPolylineAndEndCapBearings() {
+        val route = listOf(
+            LatLngPoint(8.0500, 126.0600),
+            LatLngPoint(8.0590, 126.0600)
+        )
+        val total = GeoMath.polylineLengthMeters(route)
+        val span = GeoMath.computeBoundedRepairSpan(
+            routePoints = route,
+            startChainageMeters = 200.0,
+            endChainageMeters = 450.0
+        )
+        assertNotNull(span)
+        val s = span!!
+        val spanLength = GeoMath.polylineLengthMeters(s.polyline)
+        assertEquals(250.0, spanLength, 2.0)
+        assertTrue(spanLength < total)
+        assertEquals(0.0, s.startCapBearingDeg, 1.5)
+        assertEquals(0.0, s.endCapBearingDeg, 1.5)
+    }
 }
